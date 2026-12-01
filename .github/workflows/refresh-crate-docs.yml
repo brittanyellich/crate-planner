@@ -1,0 +1,31 @@
+name: Request Crate docs refresh
+
+on:
+  workflow_run:
+    workflows: [Deploy Planner]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: >-
+      vars.PLANNER_DOCS_DISPATCH_ENABLED == 'true' &&
+      github.repository == 'brittanyellich/crate-planner' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'brittanyellich/crate-planner'
+    runs-on: ubuntu-latest
+    environment: crate-docs-dispatch
+    steps:
+      - name: Verify the live revision and request a Crate Pages build
+        env:
+          GH_TOKEN: ${{ secrets.CRATE_DOCS_ACTIONS_TOKEN }}
+          EXPECTED_REVISION: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          live=$(curl -fsS --max-time 30 -D - -o /dev/null https://planner.crate.social/healthz |
+            awk 'tolower($1) == "x-planner-revision:" {sub(/\r$/, "", $2); print $2}')
+          test "$live" = "$EXPECTED_REVISION"
+          gh workflow run deploy-landing.yml --repo collectivesocial/crate --ref main
