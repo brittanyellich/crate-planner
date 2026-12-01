@@ -1,0 +1,56 @@
+name: Deploy Planner
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: planner-cloudflare-production
+  queue: max
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - run: sh deploy/planner/check.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+      - run: sh deploy/planner/check-image.sh
+
+  deploy:
+    needs: validate
+    if: github.repository == 'brittanyellich/crate-planner' && github.ref == 'refs/heads/main' && vars.PLANNER_PRODUCTION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: planner-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Stage the selected main revision
+        id: stage
+        run: |
+          stage=$(sh deploy/planner/stage.sh "$GITHUB_SHA")
+          printf 'directory=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+      - name: Deploy to the selected Cloudflare Worker
+        working-directory: ${{ steps.stage.outputs.directory }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PLANNER_OPERATOR_DID: ${{ vars.PLANNER_OPERATOR_DID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Set the planner-production API token}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Set the planner-production account ID}"
+          : "${PLANNER_OPERATOR_DID:?Set the current Planner operator DID}"
+          jq --arg did "$PLANNER_OPERATOR_DID" '.vars.SPACE_MCP_WEEKLY_RELEASE_OPERATOR_DID = $did' \
+            wrangler.jsonc > wrangler.production.json
+          mv wrangler.production.json wrangler.jsonc
+          npx --yes wrangler@4.169.0 deploy --keep-vars
+      - name: Verify public Planner routes
+        run: sh deploy/planner/smoke.sh "$GITHUB_SHA"

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+umask 077
+planner_key_dir=$(mktemp -d /tmp/planner-signing.XXXXXX)
+key="$planner_key_dir/signing.jwk"
+printf '%s' "${PLANNER_SIGNING_JWK:?Missing signing key}" > "$key"
+unset PLANNER_SIGNING_JWK
+export SPACE_MCP_WEEKLY_RELEASE_AT_JWK_PATH="$key"
+exec space-templates mcp-hosted-weekly-release /app/planner

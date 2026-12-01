@@ -1,0 +1,25 @@
+{
+  "name": "planner-weekly",
+  "main": "planner-worker.js",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{"pattern": "planner.crate.social", "custom_domain": true}],
+  "containers": [{
+    "class_name": "PlannerContainer",
+    "scheduling_policy": "durable_object",
+    "images": {"base": {"dockerfile": "./Dockerfile"}}
+  }],
+  "durable_objects": {"bindings": [{"name": "PLANNER", "class_name": "PlannerContainer"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["PlannerContainer"]}],
+  "vars": {
+    "SPACE_MCP_WEEKLY_RELEASE_RESOURCE": "https://planner.crate.social/mcp",
+    "SPACE_MCP_WEEKLY_RELEASE_LOGIN_PDS": "https://pds.crate.social",
+    "SPACE_MCP_WEEKLY_RELEASE_OPEN_SIGNUP": "true",
+    "SPACE_MCP_WEEKLY_RELEASE_CLIENT_ID": "planner-weekly",
+    "SPACE_MCP_WEEKLY_RELEASE_SPACE_KEY": "weekly",
+    "SPACE_MCP_WEEKLY_RELEASE_ENABLE_RHYTHMS": "true",
+    "SPACE_MCP_WEEKLY_RELEASE_ENABLE_FULL_MCP": "true",
+    "SPACE_MCP_WEEKLY_RELEASE_BIND": "0.0.0.0:8082"
+  }
+}

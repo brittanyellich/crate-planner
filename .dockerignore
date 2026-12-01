@@ -1,0 +1,14 @@
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!src/
+!src/**
+!docs/
+!docs/**
+!templates/
+!templates/planner/
+!templates/planner/**
+!web/
+!web/**
