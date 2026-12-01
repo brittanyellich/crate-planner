@@ -28,6 +28,14 @@ container=$(docker run --detach --publish 127.0.0.1::8082 \
     --env SPACE_MCP_WEEKLY_RELEASE_ENABLE_RHYTHMS=true \
     --env SPACE_MCP_WEEKLY_RELEASE_ENABLE_FULL_MCP=true \
     --env SPACE_MCP_WEEKLY_RELEASE_BIND=0.0.0.0:8082 "$image")
+for notice in LICENSE THIRD_PARTY_NOTICES.md FONT-LICENSES.txt; do
+    docker exec "$container" cat "/app/$notice" > "$stage/runtime-$notice"
+    case "$notice" in
+        FONT-LICENSES.txt) source="$stage/web/weekly/$notice" ;;
+        *) source="$stage/$notice" ;;
+    esac
+    cmp "$source" "$stage/runtime-$notice"
+done
 address=$(docker port "$container" 8082/tcp) || { docker logs "$container"; exit 1; }
 origin="http://$address"
 curl -fsS --retry 8 --retry-connrefused "$origin/healthz"
