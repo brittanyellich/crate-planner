@@ -1,3 +1,14 @@
+function plannerCalendarLink(item, label) {
+ try{
+  const url=new URL(item.link);
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return null;
+  const link=document.createElement('a');
+  link.textContent=label;link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
+  link.setAttribute('aria-label',label+' '+(item.title||item.label));
+  return link;
+ }catch{return null;}
+}
+
 function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, onProgress, remove } = {}) {
  const groups=[[calendarEvents,'Calendar event','events'],[plan?.scheduleItems,'Schedule item','scheduleItems'],[plan?.timeBlocks,'Focus block','timeBlocks']];
  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
@@ -24,13 +35,8 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
    timeline.push({item,card,status});
   }
   if(item.description)body.append(text('small',item.description));
-  try{
-   const url=new URL(item.link);
-   if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password){
-    const link=text('a','Join');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
-    link.setAttribute('aria-label','Join '+title);body.append(link);
-   }
-  }catch{}
+  const join=plannerCalendarLink(item,'Join');
+  if(join)body.append(join);
   card.append(body);
   if(remove){
    const control=text('button','×');control.type='button';control.className='agenda-remove';

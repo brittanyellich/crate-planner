@@ -57,6 +57,8 @@ html{scrollbar-gutter:stable}
 .home-glance-item{flex:1 1 11rem;min-width:0;padding-inline-start:.8rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
 .home-glance-item:first-child{border-color:#6161cb}
 .home-glance-item p{margin:0 0 .25rem}
+.home-glance-content{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.home-glance-join{padding:.3rem .65rem;font-size:.82rem}
 .home-task-heading{display:flex;align-items:center;gap:.55rem;margin:1rem 0 .4rem;font:700 .82rem Jakarta,system-ui;text-transform:uppercase;letter-spacing:.06em}
 summary.home-task-heading{display:list-item;cursor:pointer}
 .home-task-count{color:var(--muted);background:var(--pill);border-radius:999px;padding:.1rem .45rem;margin-inline-start:.35rem}
@@ -309,11 +311,21 @@ function render(data,token){
  focus.hidden=!plan?.focus;
  const work=ongoing[0]?.value;
  const nextStep=work?.checklist?.find(step=>!step.done);
+ let glanceSignature;
  const updateGlance=(active,next)=>{
+  const signature=JSON.stringify([active,next]);
+  if(signature===glanceSignature)return;
+  glanceSignature=signature;
   const items=[];
-  const add=(label,value)=>{const card=make('div','','home-glance-item');card.append(make('p',label,'small'),make('strong',value));items.push(card);};
+  const add=(label,value,link)=>{
+   const card=make('div','','home-glance-item');
+   const content=make('div','','home-glance-content');
+   content.append(make('strong',value));
+   if(link){link.className='button home-glance-join';content.append(link);}
+   card.append(make('p',label,'small'),content);items.push(card);
+  };
   const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-  for(const item of active)add('Happening now · until '+time.format(item.endAt),item.title||item.label);
+  for(const item of active)add('Happening now · until '+time.format(item.endAt),item.title||item.label,plannerCalendarLink(item,'Join'));
   if(next)add('Up next · '+time.format(next.startAt),next.title||next.label);
   if(work)add('Working on',work.title+(nextStep?' · '+nextStep.title:''));
   $('home-glance').replaceChildren(...items);
