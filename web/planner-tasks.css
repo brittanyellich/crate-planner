@@ -1,0 +1,32 @@
+.planner-task-menu{position:relative;flex:none}
+.planner-task-menu>summary{
+ display:grid;place-items:center;inline-size:44px;block-size:44px;
+ border-radius:.65rem;color:var(--muted,#555e82);font:700 1.3rem/1 Jakarta,system-ui,sans-serif;
+ cursor:pointer;list-style:none
+}
+.planner-task-menu>summary::-webkit-details-marker{display:none}
+.planner-task-menu>summary:hover,.planner-task-menu[open]>summary{background:var(--pill,#ebebfc);color:var(--ink,#191b39)}
+.planner-task-menu-panel{
+ position:absolute;inset-inline-end:0;inset-block-start:calc(100% + .2rem);z-index:4;
+ display:grid;gap:.15rem;inline-size:min(16rem,calc(100vw - 1rem));
+ max-block-size:var(--task-menu-height,70vh);overflow:auto;padding:.35rem;
+ border:1px solid var(--line,#e1e4f5);border-radius:.85rem;
+ background:var(--surface,#fff);color:var(--ink,#191b39);
+ box-shadow:0 .55rem 1.4rem #191b392c;transform:translateX(var(--task-menu-shift,0px));
+}
+.planner-task-menu[data-placement="above"]>.planner-task-menu-panel{inset-block-start:auto;inset-block-end:calc(100% + .2rem)}
+.planner-task-menu-panel button{
+ display:block;inline-size:100%;min-block-size:44px;margin:0;padding:.45rem .65rem;
+ border:0;border-radius:.45rem;background:transparent;color:inherit;
+ text-align:start;font:inherit;cursor:pointer
+}
+.planner-task-menu-panel button:hover{background:var(--pill,#ebebfc)}
+.planner-task-menu :is(summary,button,input):focus-visible{outline:2px solid var(--accent,#494bc1);outline-offset:-2px}
+.planner-task-menu-panel input:not([type=checkbox]){inline-size:100%;min-inline-size:0}
+.planner-task-menu-panel .actions{display:grid;gap:.15rem}
+.planner-task-menu-panel .task-menu-destructive{margin-block-start:.25rem;border-block-start:1px solid var(--line,#e1e4f5);color:#a02d45}
+.planner-task-menu-panel .task-menu-destructive:hover{background:#a02d4512}
+@media(prefers-color-scheme:dark){
+ .planner-task-menu-panel{--surface:#222638;--ink:#eff0ff;--line:#444b6b;--pill:#343766}
+ .planner-task-menu-panel .task-menu-destructive{color:#ffacbb}
+}

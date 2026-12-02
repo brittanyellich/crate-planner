@@ -226,6 +226,7 @@ where
         let (kind, bytes): (&str, &[u8]) = match file.as_str() {
             "header.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/planner-header.js")),
             "header.css" => ("text/css; charset=utf-8", include_bytes!("../web/planner-header.css")),
+            "tasks.css" => ("text/css; charset=utf-8", include_bytes!("../web/planner-tasks.css")),
             "tasks.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/planner-tasks.js")),
             "calendar.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/planner-calendar.js")),
             "calendar.css" => ("text/css; charset=utf-8", include_bytes!("../web/planner-calendar.css")),

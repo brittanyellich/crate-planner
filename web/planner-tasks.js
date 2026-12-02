@@ -2,6 +2,45 @@ function plannerTaskKey() {
  const alphabet='234567abcdefghijklmnopqrstuvwxyz';
  return '3'+Array.from(crypto.getRandomValues(new Uint8Array(12)),byte=>alphabet[byte&31]).join('');
 }
+function plannerTaskMenu(title) {
+ const menu=document.createElement('details');
+ menu.className='planner-task-menu';
+ const toggle=document.createElement('summary');
+ toggle.textContent='⋯';
+ toggle.setAttribute('aria-label','Actions for '+title);
+ const panel=document.createElement('div');
+ panel.className='planner-task-menu-panel';
+ menu.append(toggle,panel);
+ menu.addEventListener('toggle',()=>{
+  if(!menu.open)return;
+  for(const other of document.querySelectorAll('.planner-task-menu[open]')){
+   if(other!==menu)other.open=false;
+  }
+  const bounds=toggle.getBoundingClientRect();
+  const above=bounds.top-12;
+  const below=document.documentElement.clientHeight-bounds.bottom-12;
+  menu.dataset.placement=panel.scrollHeight>below&&above>below?'above':'below';
+  panel.style.setProperty('--task-menu-height',Math.max(0,menu.dataset.placement==='above'?above:below)+'px');
+  panel.style.removeProperty('--task-menu-shift');
+  const edges=panel.getBoundingClientRect();
+  const shift=Math.max(0,8-edges.left)-Math.max(0,edges.right-document.documentElement.clientWidth+8);
+  panel.style.setProperty('--task-menu-shift',shift+'px');
+ });
+ menu.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&menu.open){
+   event.preventDefault();
+   event.stopPropagation();
+   menu.open=false;
+   toggle.focus();
+  }
+ });
+ return {menu,toggle,panel};
+}
+document.addEventListener('pointerdown',event=>{
+ for(const menu of document.querySelectorAll('.planner-task-menu[open]')){
+  if(!menu.contains(event.target))menu.open=false;
+ }
+});
 function plannerChecklist(task, update, {label: name = 'Subtasks', compact = false} = {}) {
  const details=document.createElement('details');
  details.className='task-checklist';

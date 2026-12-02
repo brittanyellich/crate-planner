@@ -45,14 +45,9 @@ html{scrollbar-gutter:stable}
 .today-card .small{margin:0 0 10px}
 .today-card #tasks>li{padding:12px 0}
 .today-card #tasks>li:first-child{padding-top:3px}
-.today-card .task>span{overflow-wrap:anywhere}
+.today-card .task>div:first-of-type{flex:1;min-width:0;overflow-wrap:anywhere}
 .side .goal{border-radius:20px}
 @media(max-width:800px){.today-card .today-grid{grid-template-columns:1fr;gap:16px}.today-card .schedule{padding-top:12px}.home-day-actions .button{padding:.55rem .75rem}}
-.task:has(.home-task-menu){grid-template-columns:auto minmax(0,1fr) auto auto}
-.home-task-menu{position:relative}
-.home-task-menu summary{cursor:pointer;list-style:none;padding:4px 8px}
-.home-task-menu summary::-webkit-details-marker{display:none}
-.home-task-menu-panel{position:absolute;inset-inline-end:0;z-index:2;display:grid;gap:.25rem;padding:.35rem;border:1px solid var(--line);border-radius:.65rem;background:var(--surface);white-space:nowrap}
 .home-glance{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.8rem 1.4rem;margin-bottom:0}
 .home-glance-item{flex:1 1 11rem;min-width:0;padding-inline-start:.8rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
 .home-glance-item:first-child{border-color:#6161cb}
@@ -72,6 +67,7 @@ summary.home-task-heading{display:list-item;cursor:pointer}
 </style>
 <link rel="stylesheet" href="/planner/assets/calendar.css">
 <script src="/planner/assets/calendar.js"></script>
+<link rel="stylesheet" href="/planner/assets/tasks.css">
 <script src="/planner/assets/tasks.js"></script>
 <link rel="icon" type="image/svg+xml" href="/planner/assets/logo.svg">
 <link rel="stylesheet" href="/planner/assets/header.css">
@@ -229,23 +225,20 @@ function render(data,token){
   const content=make('div',task.title);
   if(task.area)content.append(document.createElement('br'),make('span',labels[task.area]||task.area,'tag'));
 
-  const menu=document.createElement('details');
-  menu.className='home-task-menu';
-  const toggle=make('summary','⋯');
-  toggle.setAttribute('aria-label','Actions for '+task.title);
+  const {menu, panel:actions}=plannerTaskMenu(task.title);
   const remove=make('button','Delete to-do');
   remove.type='button';
   remove.onclick=()=>{
    if(confirm('Delete this to-do from Planner?'))update({...task,status:'dropped'});
   };
-  menu.append(toggle);
+
   const steps=plannerChecklist(task,update,{label:'Steps',compact:true});
   const showSteps=make('button','Show steps');
   showSteps.type='button';
   showSteps.onclick=()=>{menu.open=false;steps.hidden=false;steps.open=true;steps.querySelector('summary').focus();};
-  const actions=make('div','','home-task-menu-panel');
   if(!task.checklist?.length)actions.append(showSteps);
-  actions.append(remove);menu.append(actions);
+  remove.className='task-menu-destructive';
+  actions.append(remove);
   if(task.status==='open'){
    const start=make('button','Start','button task-start');
    start.type='button';start.onclick=()=>update({...task,status:'inProgress'});
@@ -274,11 +267,11 @@ function render(data,token){
   const nextGroup=group('Up next',upNext);
   const list=nextGroup.querySelector('ul');
   for(const row of list.children){
-   const actions=row.querySelector('.home-task-menu-panel');
+   const actions=row.querySelector('.planner-task-menu-panel');
    const move=(label,sibling,after)=>{
     const button=make('button',label);button.type='button';
-    button.onclick=()=>{moveNextTask(list,row,row[sibling],after);row.querySelector('.home-task-menu').open=false;row.querySelector('summary').focus();};
-    actions.append(button);
+    button.onclick=()=>{moveNextTask(list,row,row[sibling],after);row.querySelector('.planner-task-menu').open=false;row.querySelector('summary').focus();};
+    actions.querySelector('.task-menu-destructive').before(button);
    };
    if(upNext.length>1){
     row.draggable=true;

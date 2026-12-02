@@ -81,14 +81,8 @@ html{scrollbar-gutter:stable}
 .todo-headline{display:flex;align-items:center;gap:8px}
 .todo-headline strong{flex:1;min-width:0;font-weight:650}
 .todo-headline input{accent-color:#4f5bd5;width:18px;height:18px}
-main details.todo-menu,main .task-checklist{box-shadow:none;background:transparent;border:0;margin:0;padding:0}
-.todo-menu{position:relative;flex:none}
-.todo-menu summary{list-style:none;display:grid;place-items:center;width:44px;height:44px;cursor:pointer;border-radius:50%;font-size:1.3rem}
-.todo-menu summary::-webkit-details-marker{display:none}
-.todo-menu summary:hover,.todo-menu[open] summary{background:#e9ebff}
-.todo-panel{position:absolute;top:100%;right:0;z-index:3;width:min(270px,74vw);padding:12px;border-radius:14px;background:#fff;border:1px solid #daddf0;box-shadow:0 10px 24px #1b1e3d24}
-.todo-panel button{margin:3px 0}
-.todo-panel input:not([type=checkbox]){width:100%}
+main details.planner-task-menu,main .task-checklist{box-shadow:none;background:transparent;border:0;margin:0;padding:0}
+
 main .task-checklist{padding-left:26px}
 main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;border-radius:16px}
 .secondary-panel summary,#meeting-panel summary{font-weight:750;cursor:pointer}
@@ -97,6 +91,7 @@ main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;bord
 </style>
 <link rel="stylesheet" href="/planner/assets/calendar.css">
 <script src="/planner/assets/calendar.js"></script>
+<link rel="stylesheet" href="/planner/assets/tasks.css">
 <script src="/planner/assets/tasks.js"></script>
 <link rel="icon" type="image/svg+xml" href="/planner/assets/logo.svg">
 <link rel="stylesheet" href="/planner/assets/header.css">
@@ -442,11 +437,8 @@ function render(){
   const title=document.createElement('strong');title.textContent=task.title;
   headline.append(completed,title,plannerWinStar(task,update));
   li.append(headline);
-  const menu=document.createElement('details');menu.className='todo-menu';
-  const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.setAttribute('aria-label','Actions for '+task.title);
-  menu.append(toggle);
+  const {menu,panel}=plannerTaskMenu(task.title);
   headline.append(menu);
-  const panel=document.createElement('div');panel.className='todo-panel';menu.append(panel);
   const buttons=document.createElement('div');
   buttons.className='actions';
   buttons.append(button('In progress',()=>updateTask(row,{...task,status:'inProgress'})));
@@ -466,9 +458,9 @@ function render(){
    return updateTask(row,{...task,progressNotes:[...(task.progressNotes||[]),{date:selected(),text}]});
   }));
   const steps=checklist(row,update);
-  panel.append(priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),button('Delete to-do',()=>{
-   return removeTask(row);
-  }));
+  const remove=button('Delete to-do',()=>removeTask(row));
+  remove.classList.add('task-menu-destructive');
+  panel.append(priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
   li.append(steps);
   $('tasks').append(li);
   const triage=item(task.title);
