@@ -19,7 +19,7 @@ const assets = new Set([
   "fraunces.woff2", "plus-jakarta-sans.woff2",
 ]);
 
-const workspaceAssets = new Set(["logo.svg", "fraunces.woff2", "plus-jakarta-sans.woff2", "calendar.css", "calendar.js", "tasks.js", "tasks.css", "header.css", "header.js"]);
+const workspaceAssets = new Set(["logo.svg", "fraunces.woff2", "plus-jakarta-sans.woff2", "calendar.css", "calendar.js", "tasks.js", "tasks.css", "notes.js", "notes.css", "markdown-it.js", "header.css", "header.js"]);
 
 const workspacePaths = new Set([
   "/planner", "/planner/sign-in", "/planner/sign-out",

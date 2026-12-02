@@ -92,6 +92,9 @@ main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;bord
 <link rel="stylesheet" href="/planner/assets/calendar.css">
 <script src="/planner/assets/calendar.js"></script>
 <link rel="stylesheet" href="/planner/assets/tasks.css">
+<link rel="stylesheet" href="/planner/assets/notes.css">
+<script src="/planner/assets/markdown-it.js"></script>
+<script src="/planner/assets/notes.js"></script>
 <script src="/planner/assets/tasks.js"></script>
 <link rel="icon" type="image/svg+xml" href="/planner/assets/logo.svg">
 <link rel="stylesheet" href="/planner/assets/header.css">
@@ -140,11 +143,11 @@ main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;bord
 <details id="meeting-panel"><summary>Meeting notes</summary>
 <ul id="meeting-links"></ul>
 <form id="meeting-form" hidden>
-<h3>Link meeting notes</h3>
+<h3>Meeting links and action items</h3>
 <label for="meeting-event">Calendar event</label><select id="meeting-event" required></select>
-<label>Obsidian note link <input id="meeting-url" type="url" maxlength="2048" required></label>
+<label>Obsidian note link <input id="meeting-url" type="url" maxlength="2048"></label>
 <label for="meeting-actions">Action items</label><select id="meeting-actions" multiple></select>
-<button>Save meeting link</button>
+<button>Save meeting details</button>
 </form></details>
 </section>
 <div class="today-task-column"><section aria-labelledby="tasks-heading">
@@ -242,7 +245,7 @@ function schedule(context){
  $('meeting-actions').replaceChildren(...taskRows.map(row=>new Option(row.value.title,row.rkey)));
  $('meeting-form').hidden=events.length===0;
  populateMeetingForm();
- renderPlannerCalendar($('schedule'),context.days[0]?.value,events,{agenda:true,remove:entry=>run(async()=>{
+ renderPlannerCalendar($('schedule'),context.days[0]?.value,events,{agenda:true,onNotes:openMeetingNotes,remove:entry=>run(async()=>{
   if(!confirm('Delete this item from Planner?'))return;
   if(entry.field==='events'){
    const previous={$type:CALENDAR,date:selected(),events};
@@ -260,6 +263,8 @@ function schedule(context){
     const link=document.createElement('a');link.href=url.href;link.textContent='Open in Obsidian';li.append(link);
    }
   }catch{}
+  const event=events.find(item=>item.id===meeting.eventId);
+  if(event)li.append(button('Notes',()=>openMeetingNotes(event)));
   const actions=context.meetingActions?.[rkey]||[];
   if(actions.length){
    const list=document.createElement('ul');
@@ -268,6 +273,13 @@ function schedule(context){
   return li;
  }));
  if(!meetings.length)$('meeting-links').append(item('No meeting links for this day.'));
+}
+const meetingNoteCollection='social.crate.planner.meetingNote';
+function openMeetingNotes(event){
+ const previous=meetingRows.find(row=>row.value.eventId===event.id);
+ const key=previous?.rkey||plannerTaskKey();
+ const record=previous?.value||{$type:meetingNoteCollection,date:selected(),eventId:event.id,title:event.title};
+ openPlannerNotes({title:event.title,record,save:updated=>save({collection:meetingNoteCollection,key,previous:previous?.value||null,record:updated})});
 }
 function populateMeetingForm(){
  const existing=meetingRows.find(row=>row.value.eventId===$('meeting-event').value);
@@ -286,8 +298,11 @@ $('meeting-form').addEventListener('submit',event=>{
   for(const link of previous?.value.actionItems||[]){
    if(!taskRows.some(row=>row.rkey===link))actions.add(link);
   }
-  const collection='social.crate.planner.meetingNote';
-  const record={$type:collection,date:selected(),eventId:meeting.id,title:previous?.value.title||meeting.title,noteLink:$('meeting-url').value.trim(),actionItems:[...actions]};
+  const collection=meetingNoteCollection;
+  const record={...previous?.value,$type:collection,date:selected(),eventId:meeting.id,title:previous?.value.title||meeting.title,actionItems:[...actions]};
+  const noteLink=$('meeting-url').value.trim();
+  if(noteLink)record.noteLink=noteLink;
+  else delete record.noteLink;
   await save({collection,key:previous?.rkey||plannerTaskKey(),previous:previous?.value||null,record});
  });
 });
@@ -460,7 +475,8 @@ function render(){
   const steps=checklist(row,update);
   const remove=button('Delete to-do',()=>removeTask(row));
   remove.classList.add('task-menu-destructive');
-  panel.append(priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
+  const notes=button('Notes',()=>{menu.open=false;openPlannerNotes({title:task.title,record:task,save:update});});
+  panel.append(notes,priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
   li.append(steps);
   $('tasks').append(li);
   const triage=item(task.title);

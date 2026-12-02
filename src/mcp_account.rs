@@ -700,7 +700,7 @@ impl<X: XrpcClient + Send + Sync + 'static> ServerHandler for AccountServer<X> {
             if !daily.is_empty() {
                 result.tools.push(tool(
                     "planner_save_daily_change",
-                    "Save a day, task, meeting note or calendar snapshot. Supply the last observed record as previous when updating.",
+                    "Save a day, task, meeting note or calendar snapshot. Task and meeting-note records accept optional Markdown notes and an HTTP(S) documentUrl. Link a meeting note with its calendar eventId and date. Supply the last observed record as previous when updating.",
                     &json!({"type":"object","properties":{"collection":{"enum":daily},"key":{"type":"string"},
                         "previous":{"type":["object","null"]},"record":{"type":"object"}},
                         "required":["collection","key","record"],"additionalProperties":false}), false));

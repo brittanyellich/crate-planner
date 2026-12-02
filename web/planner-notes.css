@@ -1,0 +1,34 @@
+.planner-note-dialog{
+ width:min(46rem,calc(100vw - 1.5rem));max-height:calc(100dvh - 1.5rem);overflow:auto;
+ padding:1.3rem 1.45rem;border:1px solid var(--line,#e1e4f5);border-radius:1.2rem;
+ background:var(--surface,#fff);color:var(--ink,#191b39);box-shadow:0 1rem 4rem #191b3940
+}
+.planner-note-dialog::backdrop{background:#17193585}
+.planner-note-form,.planner-note-form label{display:grid;gap:.45rem}
+.planner-note-form{gap:.9rem}
+.planner-note-form :is(header,footer){display:flex;justify-content:space-between;align-items:start;gap:.75rem;background:transparent;border:0}
+.planner-note-form footer{justify-content:end}
+.planner-note-form :is(h2,h3,p){margin-block:0}
+.planner-note-form h2{font-size:1.45rem;overflow-wrap:anywhere}
+.planner-note-form h3{font:700 .8rem Jakarta,system-ui;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.4rem}
+.planner-note-form :is(textarea,input[type=url]){box-sizing:border-box;width:100%;max-width:none;padding:.65rem;border:1px solid var(--line,#e1e4f5);border-radius:.6rem;background:transparent;color:inherit;font:inherit}
+.planner-note-form textarea{resize:vertical}
+.planner-note-form button{
+ min-height:44px;padding:.45rem .85rem;border:1px solid var(--line,#e1e4f5);
+ border-radius:.65rem;background:var(--pill,#ebebfc);color:inherit;font:inherit;cursor:pointer
+}
+.planner-note-form :is(button,textarea,input,a):focus-visible{outline:2px solid var(--accent,#494bc1);outline-offset:2px}
+.planner-note-preview{min-height:3.15rem;padding:.8rem .95rem;border:1px solid var(--line,#e1e4f5);border-radius:.75rem;background:var(--bg,#f3f4fb);overflow-wrap:anywhere;overflow:auto}
+.planner-note-preview > :first-child{margin-top:0}
+.planner-note-preview > :last-child{margin-bottom:0}
+.planner-note-preview blockquote{border-inline-start:3px solid var(--accent,#494bc1);padding-inline-start:1rem;margin-inline:0}
+.planner-note-preview :is(ul,ol){padding-inline-start:1.35rem;list-style:revert}
+.planner-note-preview li{padding:0;border:0}
+.planner-note-preview table{border-collapse:collapse}
+.planner-note-preview :is(td,th){padding:.25rem .5rem;border:1px solid var(--line,#e1e4f5)}
+.planner-note-preview pre{max-width:100%;overflow:auto}
+.planner-note-preview a,.planner-note-document{text-decoration:underline}
+.planner-note-button{margin:.35rem 0 0;padding:.3rem .65rem;font:inherit}
+@media(prefers-color-scheme:dark){
+ .planner-note-dialog{--surface:#222638;--ink:#eff0ff;--line:#444b6b;--pill:#343766;--bg:#181a29}
+}

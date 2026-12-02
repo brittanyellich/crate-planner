@@ -520,17 +520,22 @@ pub fn validate_daily_record(
         }
         MEETING_NOTE => {
             daily_date(&value["date"])?;
-            let link = value["noteLink"]
+            if value["eventId"]
                 .as_str()
-                .and_then(|link| url::Url::parse(link).ok())
-                .filter(|url| {
+                .is_none_or(|id| id.trim().is_empty())
+            {
+                return Err("meeting note must be linked to a calendar event".into());
+            }
+            if let Some(link) = value["noteLink"].as_str() {
+                let valid = url::Url::parse(link).is_ok_and(|url| {
                     url.scheme() == "obsidian"
                         && url.host_str() == Some("open")
                         && url.username().is_empty()
                         && url.password().is_none()
                 });
-            if link.is_none() {
-                return Err("meeting note link must open a note in Obsidian".into());
+                if !valid {
+                    return Err("meeting note link must open a note in Obsidian".into());
+                }
             }
         }
         TASK => {
@@ -563,6 +568,13 @@ pub fn validate_daily_record(
             }
         }
         _ => {}
+    }
+    if matches!(collection, TASK | MEETING_NOTE)
+        && value["documentUrl"]
+            .as_str()
+            .is_some_and(|link| !valid_schedule_link(link))
+    {
+        return Err("document link must be an HTTP or HTTPS URL".into());
     }
     Ok(())
 }

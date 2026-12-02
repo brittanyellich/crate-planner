@@ -1734,6 +1734,63 @@ async fn rhythms_rehearsal(chrome: bool, agent_rhythms: bool) {
             daily_write["result"]["structuredContent"]["rkey"].is_string(),
             "{daily_write}"
         );
+        for (collection, key, record) in [
+            (
+                space_templates::planner::TASK,
+                "3jzfcijpj2z2a",
+                json!({"$type":space_templates::planner::TASK,"title":"Disposable prep task",
+                    "plannedFor":"2027-01-06","status":"open","notes":"## Synthetic task prep",
+                    "documentUrl":"https://example.com/disposable-prep"}),
+            ),
+            (
+                space_templates::planner::MEETING_NOTE,
+                "3jzfcijpj2z2b",
+                json!({"$type":space_templates::planner::MEETING_NOTE,"date":"2027-01-06",
+                    "eventId":"2027-01-06","title":"Disposable meeting",
+                    "notes":"## Synthetic meeting notes","documentUrl":"https://example.com/disposable-minutes"}),
+            ),
+        ] {
+            let result = mcp(
+                "tools/call",
+                json!({"name":"planner_save_daily_change","arguments":{
+                    "collection":collection,"key":key,"record":record
+                }}),
+            )
+            .await;
+            assert_eq!(
+                result["result"]["structuredContent"]["rkey"], key,
+                "{result}"
+            );
+            let mut unsafe_link = record.clone();
+            unsafe_link["documentUrl"] = json!("javascript:example");
+            let rejected = mcp(
+                "tools/call",
+                json!({"name":"planner_save_daily_change","arguments":{
+                    "collection":collection,"key":key,"previous":record,"record":unsafe_link
+                }}),
+            )
+            .await;
+            assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        }
+        let agent_notes = mcp(
+            "tools/call",
+            json!({"name":"planner_daily_context","arguments":{
+                "period":"2027-01-06"
+            }}),
+        )
+        .await;
+        let agent_notes = &agent_notes["result"]["structuredContent"];
+        assert!(
+            agent_notes["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["value"]["notes"] == "## Synthetic task prep")
+        );
+        assert_eq!(
+            agent_notes["meetingNotes"][0]["value"]["notes"],
+            "## Synthetic meeting notes"
+        );
         let browser_day = get("/planner/api/daily/2027-01-06")
             .header(header::COOKIE, &first)
             .send()

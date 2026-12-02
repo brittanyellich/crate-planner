@@ -9,7 +9,7 @@ function plannerCalendarLink(item, label) {
  }catch{return null;}
 }
 
-function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, showLinks = true, onProgress, remove } = {}) {
+function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, showLinks = true, onProgress, onNotes, remove } = {}) {
  const groups=[[calendarEvents,'Calendar event','events'],[plan?.scheduleItems,'Schedule item','scheduleItems'],[plan?.timeBlocks,'Focus block','timeBlocks']];
  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
  const entries=groups.flatMap(([items,kind,field])=>(items||[]).map((item,index)=>({...item,kind,field,index,startAt:new Date(item.start),endAt:new Date(item.end)})))
@@ -37,6 +37,10 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
   if(item.description)body.append(text('small',item.description));
   const join=showLinks&&plannerCalendarLink(item,'Join');
   if(join)body.append(join);
+  if(onNotes&&item.field==='events'){
+   const notes=text('button','Notes');notes.type='button';notes.className='button planner-note-button';
+   notes.setAttribute('aria-label','Notes for '+title);notes.onclick=()=>onNotes(item);body.append(notes);
+  }
   card.append(body);
   if(remove){
    const control=text('button','×');control.type='button';control.className='agenda-remove';
