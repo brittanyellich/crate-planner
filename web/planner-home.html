@@ -84,6 +84,12 @@ html{scrollbar-gutter:stable}
 </main>
 <nav class="bottom" aria-label="Planner"><a href="/home" aria-current="page">Home</a><a href="/today">Today</a><a href="/realign?view=weekly#weekly-review">Week</a><a href="/review?rhythm=monthly-review">Month</a><a href="/review?rhythm=quarterly-review">Quarter</a><a href="/review?rhythm=annual-review">Year</a></nav>
 <script>
+let refreshScheduleProgress;
+setInterval(()=>refreshScheduleProgress?.(),15000);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden)refreshScheduleProgress?.();
+});
+
 for(const link of document.querySelectorAll('[data-seasonal-realign]')){
  link.hidden=new Date().getMonth()<10;
 }
@@ -207,7 +213,7 @@ function render(data,token){
  const focus=$('today-focus');
  focus.textContent=plan?.focus?'Focus: '+plan.focus:'';
  focus.hidden=!plan?.focus;
- renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true});
+ refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true});
  $('goal-status').textContent=data.weeklyGoals.length?'':'No goals planned for this week.';
  $('goals').replaceChildren(...data.weeklyGoals.map(({value:goal})=>{
   const card=make('article','','card goal');

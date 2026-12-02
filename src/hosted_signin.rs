@@ -636,6 +636,9 @@ async fn callback(
         }
         return weekly::setup_error("This account doesn’t have a Planner Space.");
     }
+    if workspace {
+        return rhythms::complete(&mut *broker.store.lock().await, login);
+    }
     // The callback above verifies the DID selected when the handle was resolved.
     let account = pending
         .request
@@ -673,12 +676,7 @@ async fn callback(
         .approvals
         .get(binding)
         .is_some_and(|approval| approval.request.browser_goal.is_some());
-    let (description, button) = if workspace {
-        (
-            "Read your private Planner Space and save days, tasks, meeting links, reflections, Compass scores, goals, routines, and your annual plan from the browser.",
-            "Open Planner",
-        )
-    } else if setup {
+    let (description, button) = if setup {
         (
             "Create a private Space on your Atmosphere account to store your weekly reflections. You’ll sign in separately to read and save reflections.",
             "Create Planner Space",
@@ -716,9 +714,7 @@ async fn callback(
             "Allow catalog access",
         )
     };
-    let title = if workspace {
-        "Open Planner"
-    } else if setup {
+    let title = if setup {
         "Set up Planner Space"
     } else if is_browser && planner_scope(broker.scope) {
         "Open weekly review"
@@ -780,14 +776,6 @@ async fn consent(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: By
         .remove(binding)
         .expect("approval is present under lock");
     if let Some(goal) = approval.request.browser_goal {
-        if goal == rhythms::TARGET {
-            return rhythms::complete(
-                &broker,
-                &mut store,
-                approval.login,
-                choice.decision == "allow",
-            );
-        }
         if planner_scope(broker.scope) && goal == weekly::SETUP_TARGET {
             drop(store);
             return weekly::finish_setup(&broker, approval.login, choice.decision == "allow").await;
