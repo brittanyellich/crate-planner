@@ -9,7 +9,7 @@ function plannerCalendarLink(item, label) {
  }catch{return null;}
 }
 
-function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, onProgress, remove } = {}) {
+function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, showLinks = true, onProgress, remove } = {}) {
  const groups=[[calendarEvents,'Calendar event','events'],[plan?.scheduleItems,'Schedule item','scheduleItems'],[plan?.timeBlocks,'Focus block','timeBlocks']];
  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
  const entries=groups.flatMap(([items,kind,field])=>(items||[]).map((item,index)=>({...item,kind,field,index,startAt:new Date(item.start),endAt:new Date(item.end)})))
@@ -35,7 +35,7 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
    timeline.push({item,card,status});
   }
   if(item.description)body.append(text('small',item.description));
-  const join=plannerCalendarLink(item,'Join');
+  const join=showLinks&&plannerCalendarLink(item,'Join');
   if(join)body.append(join);
   card.append(body);
   if(remove){

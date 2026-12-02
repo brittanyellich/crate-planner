@@ -331,7 +331,7 @@ function render(data,token){
   $('home-glance').replaceChildren(...items);
   $('home-glance').hidden=!items.length;
  };
- refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true,onProgress:updateGlance});
+ refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true,showLinks:false,onProgress:updateGlance});
  $('goal-status').textContent=data.weeklyGoals.length?'':'No goals planned for this week.';
  $('plan-week-link').hidden=Boolean(data.weeklyGoals.length);
  $('goals').replaceChildren(...data.weeklyGoals.map(({value:goal})=>{
