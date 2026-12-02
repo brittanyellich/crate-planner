@@ -30,7 +30,10 @@ async fn durable_mcp_app_process() {
         .unwrap()
         .with_rhythm_agent()
         .unwrap()
-        .with_mcp_store(mcp_store::GrantStore::at(Path::new(&key), storage).unwrap());
+        .with_mcp_store(mcp_store::GrantStore::at(Path::new(&key), storage.clone()).unwrap())
+        .with_workspace_store(
+            mcp_store::GrantStore::at_workspace(Path::new(&key), storage).unwrap(),
+        );
     let broker = Arc::new(Broker {
         resource: Url::parse(&format!("{ORIGIN}/mcp")).unwrap(),
         issuer: ORIGIN.into(),
@@ -116,15 +119,20 @@ async fn start_process(
 
 #[tokio::test]
 async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revoked() {
-    public_connector_renewal(CLAUDE_PUBLIC_CLIENT).await;
+    public_connector_renewal(CLAUDE_PUBLIC_CLIENT, false).await;
 }
 
 #[tokio::test]
 async fn public_muse_connector_renews_after_expiry_and_restart_and_stays_revoked() {
-    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}")).await;
+    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), false).await;
 }
 
-async fn public_connector_renewal(client_id: &str) {
+#[tokio::test]
+async fn workspace_reopens_after_upstream_expiry_and_restart_and_signs_out() {
+    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), true).await;
+}
+
+async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
     use axum::extract::Path as AxumPath;
     use axum::http::Method;
     use axum::routing::any;
@@ -461,6 +469,112 @@ async fn public_connector_renewal(client_id: &str) {
             .status(),
         StatusCode::BAD_REQUEST
     );
+    if exercise_workspace {
+        let workspace_store =
+            mcp_store::GrantStore::at_workspace(key.path(), Url::parse(&storage_url).unwrap())
+                .unwrap();
+        pds.0.lock().unwrap().approved_apps.insert(
+            format!("{origin}{}", rhythms::METADATA),
+            format!("atproto {}", profile.rhythms_scopes().unwrap().join(" ")),
+        );
+        let meta = response_json(
+            http.get(format!("{third}{}", rhythms::METADATA))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            meta["grant_types"],
+            json!(["authorization_code", "refresh_token"])
+        );
+        let started = http
+            .post(format!("{third}/planner/sign-in"))
+            .header(header::ORIGIN, origin)
+            .form(&[("account", DID)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started.status(), StatusCode::OK);
+        let pending = started.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let state = pds.0.lock().unwrap().state.clone();
+        let callback = http
+            .get(format!("{third}{CALLBACK}"))
+            .header(header::COOKIE, pending)
+            .query(&[
+                ("state", state.as_str()),
+                ("iss", PDS),
+                ("code", "synthetic-pds-code"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(callback.status(), StatusCode::SEE_OTHER);
+        assert_eq!(callback.headers()[header::LOCATION], "/home");
+        let cookie = callback
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .find(|value| value.starts_with("__Host-planner-workspace="))
+            .unwrap();
+        assert!(cookie.contains("Max-Age=604800"));
+        let cookie = cookie.split(';').next().unwrap();
+        let slot = rhythms::workspace_slot(cookie.split_once('=').unwrap().1);
+        assert!(grant_store.load(&slot).await.is_err());
+        let (version, mut record) = workspace_store.load(&slot).await.unwrap().unwrap();
+        record.upstream.token_set.expires_at = Some(atrium_api::types::string::Datetime::now());
+        pds.0
+            .lock()
+            .unwrap()
+            .grants
+            .remove(&record.upstream.token_set.access_token);
+        assert!(
+            workspace_store
+                .put(&slot, Some(&version), &record)
+                .await
+                .unwrap()
+        );
+        let (fresh, fresh_task) = restart().await;
+        let landing = |base: &str| {
+            http.get(format!("{base}/planner"))
+                .header(header::COOKIE, cookie)
+        };
+        let response = landing(&fresh).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/home");
+        assert_eq!(
+            http.get(format!("{fresh}/home"))
+                .header(header::COOKIE, cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(pds.0.lock().unwrap().browser_rotations, 2);
+        let signed_out = http
+            .post(format!("{fresh}/planner/sign-out"))
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
+        drop(fresh_task);
+        let (after, after_task) = restart().await;
+        assert_eq!(
+            landing(&after).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert!(workspace_store.load(&slot).await.unwrap().is_none());
+        drop(after_task);
+    }
     drop(third_task);
     issuer_task.abort();
     storage_task.abort();

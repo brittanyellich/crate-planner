@@ -53,6 +53,8 @@ pub(super) struct Record {
     access: [u8; 32],
     refresh: [u8; 32],
     pub(super) upstream: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) account_label: Option<String>,
 }
 
 pub(super) struct Pair {
@@ -78,6 +80,7 @@ impl Record {
             access: [0; 32],
             refresh: [0; 32],
             upstream,
+            account_label: None,
         }
     }
 
@@ -118,6 +121,22 @@ impl GrantStore {
     }
 
     pub(super) fn at(key_path: &Path, base: Url) -> io::Result<Self> {
+        Self::with_key_context(key_path, base, b"crate-planner/mcp-grants/encryption/v1")
+    }
+
+    pub(super) fn open_workspace(key_path: &Path) -> io::Result<Self> {
+        Self::at_workspace(key_path, Url::parse(HOST).expect("fixed grant store URL"))
+    }
+
+    pub(super) fn at_workspace(key_path: &Path, base: Url) -> io::Result<Self> {
+        Self::with_key_context(
+            key_path,
+            base,
+            b"crate-planner/workspace-sessions/encryption/v1",
+        )
+    }
+
+    fn with_key_context(key_path: &Path, base: Url, context: &[u8]) -> io::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
@@ -129,7 +148,7 @@ impl GrantStore {
             return Err(unavailable());
         }
         let master = hmac::Key::new(hmac::HMAC_SHA256, &raw);
-        let encryption = hmac::sign(&master, b"crate-planner/mcp-grants/encryption/v1");
+        let encryption = hmac::sign(&master, context);
         let refresh = hmac::sign(&master, b"crate-planner/mcp-grants/refresh/v1");
         Ok(Self {
             client,

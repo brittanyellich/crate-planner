@@ -100,6 +100,19 @@ trait Upstream: Send + Sync {
     ) -> LoginResult<Arc<rhythm_agent::AgentGrant>> {
         Box::pin(async { Err(()) })
     }
+    fn workspace_store(&self) -> Option<&mcp_store::GrantStore> {
+        None
+    }
+    fn valid_workspace_session(&self, _: &mcp_store::Record) -> bool {
+        false
+    }
+    fn restore_workspace(
+        &self,
+        _: String,
+        _: mcp_store::Record,
+    ) -> LoginResult<Arc<rhythms::BrowserGrant>> {
+        Box::pin(async { Err(()) })
+    }
     fn selects_account(&self) -> bool {
         false
     }
@@ -637,7 +650,7 @@ async fn callback(
         return weekly::setup_error("This account doesn’t have a Planner Space.");
     }
     if workspace {
-        return rhythms::complete(&mut *broker.store.lock().await, login);
+        return rhythms::complete(&broker, login).await;
     }
     // The callback above verifies the DID selected when the handle was resolved.
     let account = pending
@@ -1467,6 +1480,14 @@ pub(crate) async fn run(
             }
             upstream = upstream.with_mcp_store(store);
         }
+    }
+    if let Ok(path) = env::var("PLANNER_WORKSPACE_SESSION_KEY_PATH") {
+        let store = mcp_store::GrantStore::open_workspace(Path::new(&path))
+            .map_err(|_| "could not open Planner workspace session encryption key")?;
+        if !matches!(store.load(&nonce()).await, Ok(None)) {
+            return Err("Planner workspace session storage bridge is unavailable".into());
+        }
+        upstream = upstream.with_workspace_store(store);
     }
     let broker = Arc::new(Broker {
         resource,

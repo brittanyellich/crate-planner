@@ -30,3 +30,9 @@ Planner offers a **Keep this connector signed in** choice during agent consent. 
 The production workflow checks for the Worker secret `PLANNER_MCP_GRANT_KEY`. If absent, it generates a dedicated 256-bit key and uploads it alongside the new Worker version. Existing key values are preserved on later deployments. Keep the key binding when rolling back. Replacing or deleting it makes existing encrypted grants unreadable.
 
 The container encrypts MCP grant and upstream session records before sending them through a private outbound bridge to the existing Planner Durable Object. The production health gate checks the bridge during startup, and release smoke checks refresh discovery for the public issuer and the Muse client profile.
+
+## Renewable workspace browser sessions
+
+An optional, dedicated Worker secret, `PLANNER_WORKSPACE_SESSION_KEY`, enables browser workspace sessions for up to seven days. Use an independent base64-encoded 32-byte key and retain it across releases. Browser sessions use a separate encryption context and the private Durable Object bridge. Setup, Weekly Review, and MCP use their existing client profiles. After verified authorization, `/planner` automatically opens an existing workspace session. Signing out removes its stored session.
+
+The workspace's existing OAuth client advertises refresh only while browser persistence is configured. Enable the secret only after reviewing the browser changes and verifying the deployed provider supports this profile. Any existing in-process workspace session needs a fresh sign-in after its container is replaced.

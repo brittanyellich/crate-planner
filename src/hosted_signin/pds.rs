@@ -101,9 +101,13 @@ pub(crate) struct PdsLogin<T = HttpsClient> {
     rhythm_agent: bool,
     browser_store: Option<Arc<BrowserStore>>,
     mcp_store: Option<mcp_store::GrantStore>,
+    workspace_store: Option<mcp_store::GrantStore>,
+    restored_workspaces: RestoredWorkspaces,
     restored_agents: RestoredAgents,
 }
 
+type RestoredWorkspaces =
+    Arc<tokio::sync::Mutex<HashMap<String, Weak<super::rhythms::BrowserGrant>>>>;
 type RestoredAgents = Arc<tokio::sync::Mutex<HashMap<String, Weak<rhythm_agent::AgentGrant>>>>;
 
 pub(super) fn plc_did(did: &str) -> Result<Did, String> {
@@ -194,6 +198,8 @@ impl PdsLogin {
             rhythm_agent: false,
             browser_store: None,
             mcp_store: None,
+            workspace_store: None,
+            restored_workspaces: Default::default(),
             restored_agents: Default::default(),
             metadata: AtprotoClientMetadata {
                 client_id,
@@ -641,6 +647,57 @@ pub(super) struct PdsTransaction<
 }
 
 impl<T: HttpClient + Clone + Send + Sync + 'static> PdsLogin<T> {
+    async fn restore_bound_session(
+        self,
+        bound: mcp_store::BoundSession,
+    ) -> Result<PdsSession<RecoveryTransport<T>, mcp_store::BoundSession>, ()> {
+        let did = bound.did.clone();
+        let transport = RecoveryTransport {
+            inner: self.transport,
+            did: did.clone(),
+            revoked: None,
+            mcp_session: Some(bound.clone()),
+        };
+        let http = Arc::new(transport.clone());
+        let resolver = CommonDidResolver::new(CommonDidResolverConfig {
+            plc_directory_url: self.plc.to_string(),
+            http_client: http,
+        });
+        let document = resolver.resolve(&did).await.map_err(|_| ())?;
+        if document.id != did.as_str()
+            || document
+                .get_pds_endpoint()
+                .and_then(|uri| Url::parse(&uri).ok())
+                .as_ref()
+                != Some(&self.pds)
+        {
+            return Err(());
+        }
+        let mut metadata = self.metadata;
+        metadata.grant_types.push(GrantType::RefreshToken);
+        let client = OAuthClient::new(OAuthClientConfig {
+            http_client: transport,
+            client_metadata: metadata,
+            keys: Some(vec![self.key]),
+            resolver: OAuthResolverConfig {
+                did_resolver: resolver,
+                handle_resolver: SelectedHandle {
+                    handle: None,
+                    did: did.clone(),
+                },
+                authorization_server_metadata: Default::default(),
+                protected_resource_metadata: Default::default(),
+            },
+            state_store: TransactionState::default(),
+            session_store: bound,
+        })
+        .map_err(|_| ())?;
+        tokio::spawn(async move { client.restore(&did).await })
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())
+    }
+
     pub(super) async fn begin_session(self) -> Result<PdsTransaction<T>, ()> {
         self.begin_session_with_store(MemorySessionStore::default())
             .await
@@ -1081,6 +1138,9 @@ impl<T: HttpClient + Clone + Send + Sync + 'static> Upstream for PdsLogin<T> {
         let origin = self.metadata.client_uri.as_deref()?;
         meta["client_id"] = json!(format!("{origin}{}", super::rhythms::METADATA));
         meta["client_name"] = json!("Planner browser workspace");
+        if self.workspace_store.is_some() {
+            meta["grant_types"] = json!(["authorization_code", "refresh_token"]);
+        }
         meta["scope"] = json!(format!("atproto {}", scopes.join(" ")));
         Some(meta)
     }
@@ -1107,7 +1167,12 @@ impl<T: HttpClient + Clone + Send + Sync + 'static> Upstream for PdsLogin<T> {
                 .chain(scopes.into_iter().map(Scope::Unknown))
                 .collect();
             let did = login.did.as_str().to_owned();
-            let txn = tokio::spawn(login.begin_session())
+            let sessions = MemorySessionStore::default();
+            let renewable = login.workspace_store.is_some();
+            if renewable {
+                login.metadata.grant_types.push(GrantType::RefreshToken);
+            }
+            let txn = tokio::spawn(login.begin_session_with_store(sessions.clone()))
                 .await
                 .map_err(|_| ())??;
             Ok(UpstreamFlow {
@@ -1122,18 +1187,80 @@ impl<T: HttpClient + Clone + Send + Sync + 'static> Upstream for PdsLogin<T> {
                             .bind_rhythms(&did, label, session)
                             .await
                             .map_err(|_| ())?;
+                        let weekly_session = if renewable && rhythms.is_some() {
+                            let owner = plc_did(&did).map_err(|_| ())?;
+                            sessions.get(&owner).await.map_err(|_| ())?
+                        } else {
+                            None
+                        };
                         Ok(VerifiedLogin {
                             did,
                             goals: None,
                             weekly: None,
                             weekly_setup: None,
                             rhythms,
-                            weekly_session: None,
+                            weekly_session,
                             rhythm_agent: None,
                         })
                     })
                 }),
             })
+        })
+    }
+
+    fn workspace_store(&self) -> Option<&mcp_store::GrantStore> {
+        self.workspace_store.as_ref()
+    }
+
+    fn valid_workspace_session(&self, record: &mcp_store::Record) -> bool {
+        self.bound_workspace_session(record.did.clone(), String::new())
+            .is_some_and(|bound| bound.valid(&record.upstream))
+    }
+
+    fn restore_workspace(
+        &self,
+        slot: String,
+        record: mcp_store::Record,
+    ) -> LoginResult<Arc<super::rhythms::BrowserGrant>> {
+        let mut login = self.clone();
+        Box::pin(async move {
+            let cache = login.restored_workspaces.clone();
+            let mut restored = cache.lock().await;
+            restored.retain(|_, grant| grant.strong_count() != 0);
+            if let Some(grant) = restored.get(&slot).and_then(Weak::upgrade) {
+                return Ok(grant);
+            }
+            let config = login
+                .weekly_config
+                .clone()
+                .ok_or(())?
+                .for_owner(record.did.as_str())
+                .map_err(|_| ())?;
+            let bound = login
+                .bound_workspace_session(record.did.clone(), slot.clone())
+                .ok_or(())?;
+            if !bound.valid(&record.upstream) {
+                return Err(());
+            }
+            let public = login.rhythms_metadata().ok_or(())?;
+            login.metadata.client_id = public["client_id"].as_str().ok_or(())?.into();
+            login.metadata.scopes = std::iter::once(Scope::Known(KnownScope::Atproto))
+                .chain(bound.scopes.iter().skip(1).cloned().map(Scope::Unknown))
+                .collect();
+            let session = login.restore_bound_session(bound).await?;
+            let grant = Arc::new(
+                config
+                    .bind_rhythms(
+                        record.did.as_str(),
+                        record.account_label.ok_or(())?,
+                        session,
+                    )
+                    .await
+                    .map_err(|_| ())?
+                    .ok_or(())?,
+            );
+            restored.insert(slot, Arc::downgrade(&grant));
+            Ok(grant)
         })
     }
 
@@ -1201,50 +1328,7 @@ impl<T: HttpClient + Clone + Send + Sync + 'static> Upstream for PdsLogin<T> {
                 .ok_or(())?
                 .for_owner(did.as_str())
                 .map_err(|_| ())?;
-            let transport = RecoveryTransport {
-                inner: login.transport,
-                did: did.clone(),
-                revoked: None,
-                mcp_session: Some(bound.clone()),
-            };
-            let http = Arc::new(transport.clone());
-            let resolver = CommonDidResolver::new(CommonDidResolverConfig {
-                plc_directory_url: login.plc.to_string(),
-                http_client: http,
-            });
-            let document = resolver.resolve(&did).await.map_err(|_| ())?;
-            if document.id != did.as_str()
-                || document
-                    .get_pds_endpoint()
-                    .and_then(|uri| Url::parse(&uri).ok())
-                    .as_ref()
-                    != Some(&login.pds)
-            {
-                return Err(());
-            }
-            let mut metadata = login.metadata;
-            metadata.grant_types.push(GrantType::RefreshToken);
-            let client = OAuthClient::new(OAuthClientConfig {
-                http_client: transport,
-                client_metadata: metadata,
-                keys: Some(vec![login.key]),
-                resolver: OAuthResolverConfig {
-                    did_resolver: resolver,
-                    handle_resolver: SelectedHandle {
-                        handle: None,
-                        did: did.clone(),
-                    },
-                    authorization_server_metadata: Default::default(),
-                    protected_resource_metadata: Default::default(),
-                },
-                state_store: TransactionState::default(),
-                session_store: bound,
-            })
-            .map_err(|_| ())?;
-            let session = tokio::spawn(async move { client.restore(&did).await })
-                .await
-                .map_err(|_| ())?
-                .map_err(|_| ())?;
+            let session = login.clone().restore_bound_session(bound).await?;
             let owner = session.did().await.ok_or(())?;
             if Url::parse(&session.base_uri()).ok().as_ref() != Some(&login.pds) {
                 return Err(());
@@ -1296,6 +1380,25 @@ impl<T> PdsLogin<T> {
     pub(super) fn with_mcp_store(mut self, store: mcp_store::GrantStore) -> Self {
         self.mcp_store = Some(store);
         self
+    }
+
+    pub(super) fn with_workspace_store(mut self, store: mcp_store::GrantStore) -> Self {
+        self.workspace_store = Some(store);
+        self
+    }
+
+    fn bound_workspace_session(&self, did: Did, family: String) -> Option<mcp_store::BoundSession> {
+        let config = self.weekly_config.clone()?.for_owner(did.as_str()).ok()?;
+        let scopes = std::iter::once("atproto".to_owned())
+            .chain(config.rhythms_scopes().ok()?)
+            .collect();
+        Some(mcp_store::BoundSession {
+            grants: self.workspace_store.clone()?,
+            family,
+            did,
+            pds: self.pds.clone(),
+            scopes,
+        })
     }
 
     fn bound_mcp_session(&self, did: Did, family: String) -> Option<mcp_store::BoundSession> {
@@ -1457,6 +1560,8 @@ impl PdsLogin {
             rhythm_agent: self.rhythm_agent,
             browser_store: self.browser_store,
             mcp_store: self.mcp_store,
+            workspace_store: self.workspace_store,
+            restored_workspaces: self.restored_workspaces,
             restored_agents: self.restored_agents,
         }
     }
