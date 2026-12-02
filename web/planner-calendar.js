@@ -1,4 +1,4 @@
-function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, remove } = {}) {
+function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, remove } = {}) {
  const groups=[[calendarEvents,'Calendar event','events'],[plan?.scheduleItems,'Schedule item','scheduleItems'],[plan?.timeBlocks,'Focus block','timeBlocks']];
  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
  const entries=groups.flatMap(([items,kind,field])=>(items||[]).map((item,index)=>({...item,kind,field,index,startAt:new Date(item.start),endAt:new Date(item.end)})))
@@ -8,6 +8,7 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
  if(!entries.length){container.append(text('div','Nothing scheduled for this day.'));return;}
  if(agenda){
  const agendaList=document.createElement('ol');agendaList.className='planner-agenda';
+ const timeline=[];
  for(const item of entries){
   const row=text('li',''), title=item.title||item.label;
   row.className='agenda-row';
@@ -15,6 +16,13 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
   clock.dateTime=item.start;
   const card=text('article','');card.className='agenda-event';card.dataset.kind=item.field;
   const body=text('div','');body.append(text('strong',title),text('small',time.format(item.startAt)+' – '+time.format(item.endAt)+' · '+item.kind));
+  if(showProgress){
+   const status=text('span','');
+   status.className='agenda-status';
+   status.hidden=true;
+   body.prepend(status);
+   timeline.push({item,card,status});
+  }
   if(item.description)body.append(text('small',item.description));
   try{
    const url=new URL(item.link);
@@ -32,7 +40,23 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
   }
   row.append(clock,card);agendaList.append(row);
  }
- container.append(agendaList);return;
+ container.append(agendaList);
+ if(!showProgress)return;
+ const updateProgress=(now=Date.now())=>{
+  const next=timeline.find(({item})=>item.startAt>now)?.item.startAt.getTime();
+  for(const {item,card,status} of timeline){
+   let label='';
+   let phase='';
+   if(item.endAt<=now){label='Ended';phase='ended';}
+   else if(item.startAt<=now){label='In progress';phase='current';}
+   else if(item.startAt.getTime()===next){label='Up next';phase='next';}
+   card.dataset.phase=phase;
+   if(status.textContent!==label)status.textContent=label;
+   status.hidden=!label;
+  }
+ };
+ updateProgress();
+ return updateProgress;
  }
  const startHour=Math.min(8,...entries.map(item=>item.startAt.getHours()));
  const endHour=Math.max(18,...entries.map(item=>item.endAt.getHours()+1));

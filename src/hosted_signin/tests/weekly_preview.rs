@@ -1464,15 +1464,6 @@ async fn rhythms_rehearsal(chrome: bool, agent_rhythms: bool) {
             .send()
             .await
             .unwrap();
-        assert_eq!(consent.status(), StatusCode::OK);
-        let csrf = field(&consent.text().await.unwrap(), "csrf");
-        let consent = http
-            .post(format!("{base}/oauth/consent"))
-            .header(header::COOKIE, pending)
-            .form(&[("csrf", csrf.as_str()), ("decision", "allow")])
-            .send()
-            .await
-            .unwrap();
         assert_eq!(consent.status(), StatusCode::SEE_OTHER);
         assert_eq!(consent.headers()[header::LOCATION], "/home");
         consent

@@ -145,15 +145,8 @@ pub(super) fn cancel(broker: &Broker) -> Response {
     redirect(&format!("{}/planner", broker.issuer), cookie("", 0))
 }
 
-pub(super) fn complete(
-    broker: &Broker,
-    store: &mut FlowStore,
-    login: VerifiedLogin,
-    allow: bool,
-) -> Response {
-    if !allow {
-        return cancel(broker);
-    }
+pub(super) fn complete(store: &mut FlowStore, login: VerifiedLogin) -> Response {
+    store.prune();
     if login.rhythms.is_none() || store.grants.len() >= LIMIT {
         return error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable");
     }
