@@ -68,6 +68,9 @@ summary.home-task-heading{display:list-item;cursor:pointer}
 <link rel="stylesheet" href="/planner/assets/calendar.css">
 <script src="/planner/assets/calendar.js"></script>
 <link rel="stylesheet" href="/planner/assets/tasks.css">
+<link rel="stylesheet" href="/planner/assets/notes.css">
+<script src="/planner/assets/markdown-it.js"></script>
+<script src="/planner/assets/notes.js"></script>
 <script src="/planner/assets/tasks.js"></script>
 <link rel="icon" type="image/svg+xml" href="/planner/assets/logo.svg">
 <link rel="stylesheet" href="/planner/assets/header.css">
@@ -134,25 +137,28 @@ const make=(tag,text,cls)=>{
 };
 const labels={personal:'Personal',recreation:'Fun',workLearning:'Work',relationships:'Family',health:'Health',growth:'Growth',financial:'Financial',environment:'Space'};
 let homeWritePending=false;
-async function writeHomeTask(token,key,previous,record){
+async function writeHomeRecord(token,collection,key,previous,record){
  if(homeWritePending)return false;
  homeWritePending=true;
  try{
   const headers=hostedPlanner?{}:{Authorization:'Bearer '+token};
   const response=await fetch('/planner/api/daily',{method:'POST',
    headers:{...headers,'Content-Type':'application/json'},
-   body:JSON.stringify({collection:'social.crate.planner.task',key,previous,record})});
+   body:JSON.stringify({collection,key,previous,record})});
   if(!response.ok)throw Error((await response.json()).error);
   const home=await fetch('/planner/api/home/'+dateString(today)+'/'+week(today)+'/'+week(closed),{headers});
   if(!home.ok)throw Error('Saved. Reload Planner to see your changes.');
   const expanded=[...$('tasks').querySelectorAll('.task-checklist[open]')].map(node=>node.closest('li').dataset.taskKey);
   render(await home.json(),token);
   for(const row of $('tasks').children)if(expanded.includes(row.dataset.taskKey))row.querySelector('details').open=true;
-  $('status').textContent='Task saved.';
+  $('status').textContent='Saved to your Planner Space.';
   return true;
  }catch(error){$('status').textContent=error.message;return false;}
  finally{homeWritePending=false;}
 }
+const homeTaskCollection='social.crate.planner.task';
+const homeMeetingCollection='social.crate.planner.meetingNote';
+const writeHomeTask=(token,key,previous,record)=>writeHomeRecord(token,homeTaskCollection,key,previous,record);
 $('add-task').onclick=()=>{
  const form=$('home-task-form');form.hidden=!form.hidden;
  $('add-task').setAttribute('aria-expanded',String(!form.hidden));
@@ -226,6 +232,16 @@ function render(data,token){
   if(task.area)content.append(document.createElement('br'),make('span',labels[task.area]||task.area,'tag'));
 
   const {menu, panel:actions}=plannerTaskMenu(task.title);
+  const openNotes=()=>{menu.open=false;openPlannerNotes({title:task.title,record:task,save:update});};
+  const notes=make('button','Notes');
+  notes.type='button';notes.onclick=openNotes;
+  actions.append(notes);
+  if(task.notes||task.documentUrl){
+   const shortcut=make('button','Notes','button planner-note-button');
+   shortcut.type='button';shortcut.onclick=openNotes;
+   shortcut.setAttribute('aria-label','Notes for '+task.title);
+   content.append(shortcut);
+  }
   const remove=make('button','Delete to-do');
   remove.type='button';
   remove.onclick=()=>{
@@ -324,7 +340,15 @@ function render(data,token){
   $('home-glance').replaceChildren(...items);
   $('home-glance').hidden=!items.length;
  };
- refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true,showLinks:false,onProgress:updateGlance});
+ const meetingNotes=event=>{
+  const previous=data.meetingNotes?.find(row=>row.value.eventId===event.id);
+  const key=previous?.rkey||plannerTaskKey();
+  const record=previous?.value||{$type:homeMeetingCollection,date:dateString(today),eventId:event.id,title:event.title};
+  openPlannerNotes({title:event.title,record,save:updated=>writeHomeRecord(token,homeMeetingCollection,key,previous?.value||null,updated)});
+ };
+ refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{
+  agenda:true,showProgress:true,showLinks:false,onProgress:updateGlance,onNotes:meetingNotes
+ });
  $('goal-status').textContent=data.weeklyGoals.length?'':'No goals planned for this week.';
  $('plan-week-link').hidden=Boolean(data.weeklyGoals.length);
  $('goals').replaceChildren(...data.weeklyGoals.map(({value:goal})=>{

@@ -6,4 +6,4 @@ The browser bundles Fraunces and Plus Jakarta Sans as WOFF2 files. Both use the 
 
 The standalone Planner logo is original geometric artwork created for this extraction. The two PWA PNGs are rasterizations of the same SVG.
 
-Cargo.lock pins the Rust dependencies. Cargo downloads their source from the registry during a clean build. The repository carries no vendored dependency source.
+Cargo.lock pins the Rust dependencies. Cargo downloads their source from the registry during a clean build. The web UI bundles markdown-it 15.0.3 for local Markdown previews. The [bundled notices](web/vendor/markdown-it.LICENSE) include its license and the bundled components’ licenses. The container includes these notices alongside the runtime.

@@ -13,6 +13,7 @@ COPY --from=build /build/target/release/space-templates /usr/local/bin/
 COPY templates/planner/ /app/planner/
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY web/weekly/FONT-LICENSES.txt /app/FONT-LICENSES.txt
+COPY web/vendor/markdown-it.LICENSE /app/MARKDOWN-LICENSES.txt
 USER 65532:65532
 ENV SPACE_MCP_BIND=0.0.0.0:8080
 EXPOSE 8080

@@ -10,8 +10,7 @@
         "required": [
           "date",
           "eventId",
-          "title",
-          "noteLink"
+          "title"
         ],
         "properties": {
           "date": {
@@ -37,6 +36,16 @@
               "maxLength": 512
             },
             "maxLength": 50
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 8192,
+            "description": "Optional Markdown for preparation and notes."
+          },
+          "documentUrl": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Optional HTTP or HTTPS link to a supporting document."
           }
         }
       }
