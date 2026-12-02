@@ -2,12 +2,13 @@ function plannerTaskKey() {
  const alphabet='234567abcdefghijklmnopqrstuvwxyz';
  return '3'+Array.from(crypto.getRandomValues(new Uint8Array(12)),byte=>alphabet[byte&31]).join('');
 }
-function plannerChecklist(task, update) {
+function plannerChecklist(task, update, {label: name = 'Subtasks', compact = false} = {}) {
  const details=document.createElement('details');
  details.className='task-checklist';
  const summary=document.createElement('summary');
  const steps=task.checklist||[];
- summary.textContent=steps.length?'Subtasks · '+steps.filter(step=>step.done).length+'/'+steps.length:'Subtasks';
+ const done=steps.filter(step=>step.done).length;
+ summary.textContent=steps.length?(compact?done+' of '+steps.length+' steps':name+' · '+done+'/'+steps.length):name;
  details.append(summary);
  steps.forEach((step,index)=>{
   const label=document.createElement('label');
@@ -17,8 +18,8 @@ function plannerChecklist(task, update) {
   label.append(check,' ',step.title);details.append(label);
  });
  const form=document.createElement('form'), input=document.createElement('input'), button=document.createElement('button');
- input.required=true;input.maxLength=256;input.placeholder='New subtask';input.setAttribute('aria-label','New subtask for '+task.title);
- button.textContent='Add subtask';form.append(input,button);details.append(form);
+ input.required=true;input.maxLength=256;input.placeholder=compact?'New step':'New subtask';input.setAttribute('aria-label',input.placeholder+' for '+task.title);
+ button.textContent=compact?'Add step':'Add subtask';form.append(input,button);details.append(form);
  form.onsubmit=event=>{
   event.preventDefault();const title=input.value.trim();
   if(title)update({...task,checklist:[...steps,{title,done:false}]});

@@ -52,7 +52,21 @@ html{scrollbar-gutter:stable}
 .home-task-menu{position:relative}
 .home-task-menu summary{cursor:pointer;list-style:none;padding:4px 8px}
 .home-task-menu summary::-webkit-details-marker{display:none}
-.home-task-menu button{position:absolute;inset-inline-end:0;z-index:2;white-space:nowrap;background:var(--paper,#fff)}
+.home-task-menu-panel{position:absolute;inset-inline-end:0;z-index:2;display:grid;gap:.25rem;padding:.35rem;border:1px solid var(--line);border-radius:.65rem;background:var(--surface);white-space:nowrap}
+.home-glance{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.8rem 1.4rem;margin-bottom:0}
+.home-glance-item{flex:1 1 11rem;min-width:0;padding-inline-start:.8rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
+.home-glance-item:first-child{border-color:#6161cb}
+.home-glance-item p{margin:0 0 .25rem}
+.home-task-heading{display:flex;align-items:center;gap:.55rem;margin:1rem 0 .4rem;font:700 .82rem Jakarta,system-ui;text-transform:uppercase;letter-spacing:.06em}
+summary.home-task-heading{display:list-item;cursor:pointer}
+.home-task-count{color:var(--muted);background:var(--pill);border-radius:999px;padding:.1rem .45rem;margin-inline-start:.35rem}
+.home-task-group{list-style:none;margin:0;padding:0}
+.home-task-group>li{padding:.55rem 0;border-top:1px solid var(--line)}
+.home-in-progress .home-task-group{background:var(--pill);border-radius:1rem;padding:0 .65rem}
+.home-in-progress .home-task-group>li:first-child{border-top:0}
+.home-task-group .task-start{display:block;margin-top:.3rem;padding:.25rem .65rem;font-size:.82rem}
+.home-task-group .task-checklist{margin-inline-start:1.6rem}
+.today-card .schedule .heading{margin-bottom:.65rem}
 </style>
 <link rel="stylesheet" href="/planner/assets/calendar.css">
 <script src="/planner/assets/calendar.js"></script>
@@ -73,12 +87,15 @@ html{scrollbar-gutter:stable}
 <section class="card review" id="yesterday-prompt" hidden><h2>Review yesterday</h2><div class="actions"><a class="button primary" id="yesterday-review-link" href="/today?edit=review">Review yesterday</a><button class="button" type="button" data-skip-prompt="yesterday" aria-label="Skip: Review yesterday">Skip</button></div></section>
 </div>
 <div class="layout" id="dashboard" hidden>
+<section id="home-glance" class="card home-glance" aria-label="At a glance" hidden></section>
 <div>
 <section class="card review" id="review" hidden><div><span class="tag">Review waiting</span><h2>Close last week before planning this one</h2><p id="closed-week"></p></div><div class="actions"><a id="start-review" class="button primary">Start weekly review</a><button id="later" class="button" type="button" data-skip-prompt="weekly">Later</button></div></section>
-<section class="card today-card"><div class="heading"><h2>Today</h2><div class="home-day-actions"><a class="button" href="/today?edit=plan">Plan my day</a><button class="button" type="button" id="add-task" aria-expanded="false" aria-controls="home-task-form">+ Task</button></div></div><p id="today-focus" hidden></p><div class="today-grid">
-<div><p class="small">To-dos so far</p><form id="home-task-form" hidden><label>Task <input id="home-task-title" required maxlength="256"></label> <button class="button primary">Add task</button></form><ul id="tasks"></ul></div><div class="schedule"><p class="small">Schedule</p><div id="schedule" aria-label="Day calendar"></div></div></div></section>
+<section class="card today-card"><p id="today-focus" hidden></p><div class="today-grid">
+<section aria-labelledby="home-todos"><div class="heading"><h2 id="home-todos">To-dos</h2><button class="button" type="button" id="add-task" aria-expanded="false" aria-controls="home-task-form">+ To-do</button></div>
+<form id="home-task-form" hidden><label>Task <input id="home-task-title" required maxlength="256"></label> <button class="button primary">Add task</button></form><div id="tasks"></div></section>
+<section class="schedule" aria-labelledby="home-schedule"><div class="heading"><h2 id="home-schedule">Schedule</h2><a class="button" href="/today?edit=plan">Plan my day</a></div><div id="schedule" aria-label="Day calendar"></div></section></div></section>
 </div>
-<aside class="side"><h2>This week’s goals</h2><p id="goal-status"></p><div id="goals"></div>
+<aside class="side"><h2>This week’s goals</h2><p id="goal-status"></p><p id="plan-week-link"><a href="/plan">Plan the week</a></p><div id="goals"></div>
 <section class="card goal"><h3 class="small">Coming up</h3><ul id="upcoming"></ul></section></aside>
 </div>
 </main>
@@ -172,6 +189,7 @@ function renderDailyPrompts(data){
  $('review').hidden=!data.reviewWaiting||promptSkipped('weekly',day);
  $('daily-prompts').hidden=['plan-prompt','review-prompt','yesterday-prompt'].every(id=>$(id).hidden);
 }
+const openSteps=new Set();
 let promptData=null;
 setInterval(()=>{if(promptData)renderDailyPrompts(promptData)},30000);
 function render(data,token){
@@ -184,7 +202,7 @@ function render(data,token){
   }
  };
  const tasks=data.tasks.filter(row=>row.value.status!=='dropped');
- $('tasks').replaceChildren(...tasks.map(row=>{
+ const taskRow=(row)=>{
   const task=row.value, li=make('li','',''), line=make('div','','task');
   li.dataset.taskKey=row.rkey;
   const check=document.createElement('input');
@@ -194,7 +212,7 @@ function render(data,token){
   check.onchange=()=>{const checked=check.checked;check.checked=task.status==='done';update(plannerComplete(task,checked,new Date().toISOString()));};
   const content=make('div',task.title);
   if(task.area)content.append(document.createElement('br'),make('span',labels[task.area]||task.area,'tag'));
-  if(task.carryCount>0)content.append(make('span',' Carried '+task.carryCount,'hint'));
+
   const menu=document.createElement('details');
   menu.className='home-task-menu';
   const toggle=make('summary','⋯');
@@ -204,17 +222,65 @@ function render(data,token){
   remove.onclick=()=>{
    if(confirm('Delete this to-do from Planner?'))update({...task,status:'dropped'});
   };
-  menu.append(toggle,remove);
+  menu.append(toggle);
+  const steps=plannerChecklist(task,update,{label:'Steps',compact:true});
+  const showSteps=make('button','Show steps');
+  showSteps.type='button';
+  showSteps.onclick=()=>{menu.open=false;steps.hidden=false;steps.open=true;steps.querySelector('summary').focus();};
+  const actions=make('div','','home-task-menu-panel');
+  if(!task.checklist?.length)actions.append(showSteps);
+  actions.append(remove);menu.append(actions);
+  if(task.status==='open'){
+   const start=make('button','Start','button task-start');
+   start.type='button';start.onclick=()=>update({...task,status:'inProgress'});
+   content.append(start);
+  }
   line.append(check,content,plannerWinStar(task,update),menu);
-  li.append(line,plannerChecklist(task,update));return li;
- }));
- if(!tasks.length)$('tasks').append(make('li','No tasks planned for today.'));
+  steps.hidden=!task.checklist?.length;
+  if(!steps.hidden)steps.open=openSteps.has(row.rkey);
+  steps.ontoggle=()=>{if(steps.open)openSteps.add(row.rkey);else openSteps.delete(row.rkey);};
+  li.append(line,steps);return li;
+ };
+ const ongoing=tasks.filter(row=>row.value.status==='inProgress');
+ const upNext=tasks.filter(row=>row.value.status==='open');
+ const waiting=tasks.filter(row=>row.value.status==='waiting');
+ const completed=tasks.filter(row=>row.value.status==='done');
+ const group=(label,rows,{collapsed=false,style='',renderRow=taskRow}={})=>{
+  const wrapper=make(collapsed?'details':'section','',style);
+  const heading=make(collapsed?'summary':'h3',label,'home-task-heading');
+  heading.append(make('span',String(rows.length),'home-task-count'));
+  const list=make('ul','','home-task-group');list.append(...rows.map(renderRow));
+  wrapper.append(heading,list);return wrapper;
+ };
+ const groups=[];
+ if(ongoing.length)groups.push(group('In progress',ongoing,{style:'home-in-progress'}));
+ if(upNext.length)groups.push(group('Up next',upNext));
+ if(waiting.length)groups.push(group('Waiting',waiting,{collapsed:true}));
+ if(data.laterTasks?.length)groups.push(group('Later this week',data.laterTasks,{collapsed:true,
+  renderRow:row=>make('li',row.value.title+' · '+shortDate.format(new Date(row.value.plannedFor+'T12:00:00'))) }));
+ groups.push(group('Done today',completed,{collapsed:true}));
+ if(!tasks.length)groups.unshift(make('p','No tasks planned for today.'));
+ $('tasks').replaceChildren(...groups);
+
  const plan=data.days[0]?.value;
  const focus=$('today-focus');
  focus.textContent=plan?.focus?'Focus: '+plan.focus:'';
  focus.hidden=!plan?.focus;
- refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true});
+ const work=ongoing[0]?.value;
+ const nextStep=work?.checklist?.find(step=>!step.done);
+ const updateGlance=(active,next)=>{
+  const items=[];
+  const add=(label,value)=>{const card=make('div','','home-glance-item');card.append(make('p',label,'small'),make('strong',value));items.push(card);};
+  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+  for(const item of active)add('Happening now · until '+time.format(item.endAt),item.title||item.label);
+  if(next)add('Up next · '+time.format(next.startAt),next.title||next.label);
+  if(work)add('Working on',work.title+(nextStep?' · '+nextStep.title:''));
+  $('home-glance').replaceChildren(...items);
+  $('home-glance').hidden=!items.length;
+ };
+ refreshScheduleProgress=renderPlannerCalendar($('schedule'),plan,data.calendarEvents,{agenda:true,showProgress:true,onProgress:updateGlance});
  $('goal-status').textContent=data.weeklyGoals.length?'':'No goals planned for this week.';
+ $('plan-week-link').hidden=Boolean(data.weeklyGoals.length);
  $('goals').replaceChildren(...data.weeklyGoals.map(({value:goal})=>{
   const card=make('article','','card goal');
   card.append(make('span',labels[goal.area]||goal.area,'tag'),make('span',goal.kind,'tag'),make('span','Week','tag'),make('h3',goal.title));

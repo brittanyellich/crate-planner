@@ -1,11 +1,11 @@
-function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, remove } = {}) {
+function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false, showProgress = false, onProgress, remove } = {}) {
  const groups=[[calendarEvents,'Calendar event','events'],[plan?.scheduleItems,'Schedule item','scheduleItems'],[plan?.timeBlocks,'Focus block','timeBlocks']];
  const time=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
  const entries=groups.flatMap(([items,kind,field])=>(items||[]).map((item,index)=>({...item,kind,field,index,startAt:new Date(item.start),endAt:new Date(item.end)})))
   .filter(item=>Number.isFinite(+item.startAt)&&Number.isFinite(+item.endAt)).sort((a,b)=>a.startAt-b.startAt);
  const text=(tag,value)=>Object.assign(document.createElement(tag),{textContent:value});
  container.replaceChildren();
- if(!entries.length){container.append(text('div','Nothing scheduled for this day.'));return;}
+ if(!entries.length){container.append(text('div','Nothing scheduled for this day.'));onProgress?.([],null);return;}
  if(agenda){
  const agendaList=document.createElement('ol');agendaList.className='planner-agenda';
  const timeline=[];
@@ -43,17 +43,24 @@ function renderPlannerCalendar(container, plan, calendarEvents, { agenda = false
  container.append(agendaList);
  if(!showProgress)return;
  const updateProgress=(now=Date.now())=>{
-  const next=timeline.find(({item})=>item.startAt>now)?.item.startAt.getTime();
+  const upcoming=entries.find(item=>item.startAt>now);
+  const next=upcoming?.startAt.getTime();
+  const active=[];
   for(const {item,card,status} of timeline){
    let label='';
    let phase='';
    if(item.endAt<=now){label='Ended';phase='ended';}
-   else if(item.startAt<=now){label='In progress';phase='current';}
-   else if(item.startAt.getTime()===next){label='Up next';phase='next';}
+   else if(item.startAt<=now){
+    active.push(item);phase='current';label='Now · '+Math.ceil((item.endAt-now)/60000)+' min left';
+   }
+   else if(item.startAt.getTime()===next){
+    phase='next';label='Up next · in '+Math.ceil((item.startAt-now)/60000)+' min';
+   }
    card.dataset.phase=phase;
    if(status.textContent!==label)status.textContent=label;
    status.hidden=!label;
   }
+  onProgress?.(active,upcoming);
  };
  updateProgress();
  return updateProgress;
