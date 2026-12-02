@@ -7,6 +7,7 @@ use atrium_xrpc::{
 };
 use std::sync::Mutex;
 
+mod mcp_renewal;
 mod private_goals;
 mod recovery;
 mod weekly_preview;
@@ -37,6 +38,7 @@ struct Consent {
     grants: HashMap<String, (String, String, String)>,
     browser_refresh: HashMap<String, (String, String, String)>,
     browser_access_ttl: Option<u64>,
+    renewable_agent: bool,
     browser_rotations: usize,
     owners: HashMap<String, Arc<MemoryPds>>,
     repo: Arc<MemoryPds>,
@@ -91,9 +93,9 @@ impl HttpClient for SyntheticPds {
                 if form
                     .get("grant_type")
                     .is_some_and(|value| value == "refresh_token")
-                    && client.ends_with(weekly::BROWSER_METADATA)
+                    && (client.ends_with(weekly::BROWSER_METADATA)
+                        || (client.ends_with(AT_CLIENT) && self.0.lock().unwrap().renewable_agent))
                 {
-                    assert!(client.ends_with(weekly::BROWSER_METADATA));
                     assert!(request.headers().contains_key("dpop"));
                     let mut fixture = self.0.lock().unwrap();
                     let Some((approved_client, scope, owner)) = fixture
@@ -236,7 +238,9 @@ impl HttpClient for SyntheticPds {
                     let scope = consent.scope_override.clone().unwrap_or(scope);
                     let mut tokens = json!({"sub":subject,"scope":scope,
                         "access_token":token,"expires_in":300,"token_type":"DPoP"});
-                    if client.ends_with(weekly::BROWSER_METADATA) {
+                    if client.ends_with(weekly::BROWSER_METADATA)
+                        || (client.ends_with(AT_CLIENT) && consent.renewable_agent)
+                    {
                         let refresh = nonce();
                         consent.browser_refresh.insert(
                             refresh.clone(),
@@ -345,6 +349,29 @@ async fn authorize_selected_client(
     (client, cancel, account): (&str, bool, Option<&str>),
     (resource, scope): (&str, &str),
 ) -> String {
+    let grant = authorize_selected_grant(
+        http,
+        base,
+        pds,
+        (client, cancel, account),
+        (resource, scope),
+        false,
+    )
+    .await;
+    grant["access_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn authorize_selected_grant(
+    http: &reqwest::Client,
+    base: &str,
+    pds: &SyntheticPds,
+    (client, cancel, account): (&str, bool, Option<&str>),
+    (resource, scope): (&str, &str),
+    renewable: bool,
+) -> Value {
     let verifier = nonce();
     let redirect = if client.ends_with(MUSE_METADATA) {
         MUSE_REDIRECT
@@ -445,7 +472,7 @@ async fn authorize_selected_client(
                 .status(),
             StatusCode::BAD_REQUEST
         );
-        return String::new();
+        return Value::Null;
     }
     let answer = callback()
         .header(header::COOKIE, binding)
@@ -454,7 +481,7 @@ async fn authorize_selected_client(
         .unwrap();
     if pds.0.lock().unwrap().wrong_subject {
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
-        return String::new();
+        return Value::Null;
     }
     let status = answer.status();
     let html = answer.text().await.unwrap();
@@ -466,10 +493,17 @@ async fn authorize_selected_client(
         .split_once('"')
         .unwrap()
         .0;
+    if renewable {
+        assert!(html.contains("Keep this connector signed in"));
+    }
     let approve = |csrf| {
         http.post(format!("{base}/oauth/consent"))
             .header(header::COOKIE, binding)
-            .form(&[("csrf", csrf), ("decision", "allow")])
+            .form(&[
+                ("csrf", csrf),
+                ("decision", "allow"),
+                ("stay_connected", if renewable { "yes" } else { "no" }),
+            ])
     };
     let invalid_csrf = nonce();
     assert_eq!(
@@ -551,7 +585,7 @@ async fn authorize_selected_client(
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let grant: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(grant["scope"], scope);
-    assert!(grant.get("refresh_token").is_none());
+    assert_eq!(grant.get("refresh_token").is_some(), renewable);
     assert_eq!(
         exchange(client, resource, &verifier)
             .send()
@@ -560,7 +594,7 @@ async fn authorize_selected_client(
             .status(),
         StatusCode::BAD_REQUEST
     );
-    grant["access_token"].as_str().unwrap().to_owned()
+    grant
 }
 
 fn fixture_key() -> tempfile::NamedTempFile {

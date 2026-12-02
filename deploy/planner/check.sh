@@ -10,3 +10,4 @@ sh -n deploy/planner/check-image.sh
 sh -n deploy/planner/planner-entrypoint.sh
 sh -n deploy/planner/smoke.sh
 node --input-type=module --check < deploy/planner/planner-worker.js
+node --test deploy/planner/check-grant-store.mjs

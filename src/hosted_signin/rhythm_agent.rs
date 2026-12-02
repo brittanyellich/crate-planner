@@ -78,7 +78,8 @@ fn grant(context: &RequestContext<RoleServer>) -> Result<&AgentGrant, McpError> 
     context
         .extensions
         .get::<Parts>()
-        .and_then(|parts| parts.extensions.get::<AgentGrant>())
+        .and_then(|parts| parts.extensions.get::<Arc<AgentGrant>>())
+        .map(Arc::as_ref)
         .ok_or_else(|| McpError::invalid_request("Planner rhythms consent required", None))
 }
 

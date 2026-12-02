@@ -6,7 +6,7 @@ revision=$(git -C "$root" rev-parse --verify "${1:-HEAD}^{commit}")
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git -C "$root" archive "$revision" | tar -xf - -C "$stage"
-for file in planner-worker.js planner-entrypoint.sh wrangler.jsonc; do
+for file in planner-worker.js planner-grant-store.mjs planner-entrypoint.sh wrangler.jsonc; do
     cp "$stage/deploy/planner/$file" "$stage/$file"
 done
 printf '\nexport const releaseRevision = "%s";\n' "$revision" > "$stage/planner-release-revision.js"

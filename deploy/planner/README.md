@@ -22,3 +22,11 @@ The standalone deployment workflow is `deploy-planner.yml`, and its production j
 Use a main-restricted `planner-production` environment with a Cloudflare deployment token scoped to the existing account and the existing account ID. Keep the Planner signing JWK and OAuth client secret in the existing Worker bindings. Record the active Cloudflare deployment before cutover, then disable the old repository's deploy workflow before enabling the new producer. Retain the previous Worker version and staging revision for rollback. The Durable Object name, production host, PDS, and Space key remain part of the compatibility contract.
 
 Crate's Pages workflow verifies a successful main-push deployment and refreshes the guide hourly. To request an immediate refresh, provision a dedicated credential with Actions write access only to `collectivesocial/crate` in the main-restricted `crate-docs-dispatch` environment. Set `CRATE_DOCS_ACTIONS_TOKEN` there and enable `PLANNER_DOCS_DISPATCH_ENABLED` after the Crate-side docs refresh is enabled. The dispatcher compares the completed deployment's SHA with live Planner health before invoking Crate's `deploy-landing.yml`.
+
+## Renewable MCP grants
+
+Planner offers a **Keep this connector signed in** choice during agent consent. A new opted-in grant can renew across container restarts until it is revoked or the 30-day grant lifetime ends. The advertised Planner scope stays the same. Browser and Space setup grants use their existing consent and storage paths.
+
+The production workflow checks for the Worker secret `PLANNER_MCP_GRANT_KEY`. If absent, it generates a dedicated 256-bit key and uploads it alongside the new Worker version. Existing key values are preserved on later deployments. Keep the key binding when rolling back. Replacing or deleting it makes existing encrypted grants unreadable.
+
+The container encrypts MCP grant and upstream session records before sending them through a private outbound bridge to the existing Planner Durable Object. The production health gate checks the bridge during startup, and release smoke checks the public issuer's refresh capability.

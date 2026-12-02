@@ -31,3 +31,8 @@ curl -fsS --max-time 30 "$origin/.well-known/oauth-protected-resource/mcp" |
 curl -fsS --max-time 30 "$origin/.well-known/muse-client.json" |
     jq -e --arg origin "$origin" '.client_id == ($origin + "/.well-known/muse-client.json") and .scope == "planner:rhythms" and .redirect_uris == ["https://agent.meta.ai/api/hatch/oauth/callback"]' >/dev/null
 check 401 /mcp
+
+if [ "${2:-}" = "--require-refresh" ]; then
+    curl -fsS --max-time 30 "$origin/.well-known/oauth-authorization-server" |
+        jq -e --arg origin "$origin" '.issuer == $origin and .token_endpoint == ($origin + "/oauth/token") and (.grant_types_supported | index("refresh_token") != null)' >/dev/null
+fi

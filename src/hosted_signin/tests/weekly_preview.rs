@@ -1911,7 +1911,7 @@ fn fixture_headers(headers: &HeaderMap) -> Vec<(String, String)> {
 }
 
 #[derive(Clone)]
-struct ProcessIssuer(String);
+pub(super) struct ProcessIssuer(pub(super) String);
 
 impl HttpClient for ProcessIssuer {
     async fn send_http(
@@ -1938,6 +1938,32 @@ impl HttpClient for ProcessIssuer {
         }
         Ok(builder.body(reply.body)?)
     }
+}
+
+pub(super) fn process_issuer_router(pds: SyntheticPds) -> Router {
+    Router::new().route(
+        "/issuer",
+        post({
+            let pds = pds.clone();
+            async move |axum::Json(wire): axum::Json<FixtureWire>| {
+                let mut builder = PdsRequest::builder()
+                    .uri(wire.target)
+                    .method(wire.method.as_str());
+                for (name, value) in wire.headers {
+                    builder = builder.header(name, value);
+                }
+                let response = pds
+                    .send_http(builder.body(wire.body).unwrap())
+                    .await
+                    .unwrap();
+                axum::Json(FixtureReply {
+                    status: response.status().as_u16(),
+                    headers: fixture_headers(response.headers()),
+                    body: response.into_body(),
+                })
+            }
+        }),
+    )
 }
 
 #[tokio::test]
@@ -2032,30 +2058,7 @@ async fn durable_weekly_restarts_app_and_chromium() {
         );
         fixture.browser_access_ttl = Some(5);
     }
-    let bridge = Router::new()
-        .route(
-            "/issuer",
-            post({
-                let pds = pds.clone();
-                async move |axum::Json(wire): axum::Json<FixtureWire>| {
-                    let mut builder = PdsRequest::builder()
-                        .uri(wire.target)
-                        .method(wire.method.as_str());
-                    for (name, value) in wire.headers {
-                        builder = builder.header(name, value);
-                    }
-                    let response = pds
-                        .send_http(builder.body(wire.body).unwrap())
-                        .await
-                        .unwrap();
-                    axum::Json(FixtureReply {
-                        status: response.status().as_u16(),
-                        headers: fixture_headers(response.headers()),
-                        body: response.into_body(),
-                    })
-                }
-            }),
-        )
+    let bridge = process_issuer_router(pds.clone())
         .route(
             "/state",
             get({
