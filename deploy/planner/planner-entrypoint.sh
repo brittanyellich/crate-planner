@@ -11,4 +11,9 @@ if [ -n "${PLANNER_MCP_GRANT_KEY:-}" ]; then
     unset PLANNER_MCP_GRANT_KEY
     export PLANNER_MCP_GRANT_KEY_PATH="$planner_key_dir/mcp-grants.key"
 fi
+if [ -n "${PLANNER_WORKSPACE_SESSION_KEY:-}" ]; then
+    printf '%s' "$PLANNER_WORKSPACE_SESSION_KEY" | base64 -d > "$planner_key_dir/workspace.key"
+    unset PLANNER_WORKSPACE_SESSION_KEY
+    export PLANNER_WORKSPACE_SESSION_KEY_PATH="$planner_key_dir/workspace.key"
+fi
 exec space-templates mcp-hosted-weekly-release /app/planner

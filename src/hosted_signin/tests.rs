@@ -94,7 +94,8 @@ impl HttpClient for SyntheticPds {
                     .get("grant_type")
                     .is_some_and(|value| value == "refresh_token")
                     && (client.ends_with(weekly::BROWSER_METADATA)
-                        || (client.ends_with(AT_CLIENT) && self.0.lock().unwrap().renewable_agent))
+                        || ((client.ends_with(AT_CLIENT) || client.ends_with(rhythms::METADATA))
+                            && self.0.lock().unwrap().renewable_agent))
                 {
                     assert!(request.headers().contains_key("dpop"));
                     let mut fixture = self.0.lock().unwrap();
@@ -239,7 +240,8 @@ impl HttpClient for SyntheticPds {
                     let mut tokens = json!({"sub":subject,"scope":scope,
                         "access_token":token,"expires_in":300,"token_type":"DPoP"});
                     if client.ends_with(weekly::BROWSER_METADATA)
-                        || (client.ends_with(AT_CLIENT) && consent.renewable_agent)
+                        || ((client.ends_with(AT_CLIENT) || client.ends_with(rhythms::METADATA))
+                            && consent.renewable_agent)
                     {
                         let refresh = nonce();
                         consent.browser_refresh.insert(

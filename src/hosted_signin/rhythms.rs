@@ -12,6 +12,7 @@ pub(super) const TARGET: &str = "planner-workspace";
 pub(super) const METADATA: &str = "/oauth/atproto/planner-client-metadata.json";
 const COOKIE: &str = "__Host-planner-workspace";
 const WORKSPACE_TTL: Duration = Duration::from_secs(30 * 60);
+const DURABLE_WORKSPACE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const PAGES: [&str; 5] = ["/home", "/today", "/plan", "/review", "/realign"];
 
 pub(super) const WRITES: &[(&str, WriteAction)] = &[
@@ -39,6 +40,10 @@ pub(super) struct BrowserGrant {
 }
 
 impl BrowserGrant {
+    pub(super) fn account_label(&self) -> &str {
+        &self.account_label
+    }
+
     pub(super) fn new<X>(
         account: crate::mcp_account::AccountServer<X>,
         did: &str,
@@ -64,11 +69,11 @@ impl BrowserGrant {
         }
     }
 
-    async fn call(self, mut request: Request) -> Response {
+    async fn call(&self, mut request: Request) -> Response {
         let is_page = PAGES.contains(&request.uri().path());
         request.extensions_mut().clear();
         let headers = request.headers_mut();
-        headers.insert(header::AUTHORIZATION, self.internal_authorization);
+        headers.insert(header::AUTHORIZATION, self.internal_authorization.clone());
         headers.insert(
             header::HOST,
             header::HeaderValue::from_static("127.0.0.1:3000"),
@@ -77,6 +82,7 @@ impl BrowserGrant {
         headers.remove(header::COOKIE);
         let response = self
             .router
+            .clone()
             .oneshot(request)
             .await
             .expect("infallible router");
@@ -145,25 +151,65 @@ pub(super) fn cancel(broker: &Broker) -> Response {
     redirect(&format!("{}/planner", broker.issuer), cookie("", 0))
 }
 
-pub(super) fn complete(store: &mut FlowStore, login: VerifiedLogin) -> Response {
-    store.prune();
-    if login.rhythms.is_none() || store.grants.len() >= LIMIT {
-        return error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable");
-    }
+pub(super) fn workspace_slot(token: &str) -> String {
+    URL_SAFE_NO_PAD.encode(fingerprint(token))
+}
+
+fn workspace_record(broker: &Broker, record: &mcp_store::Record) -> bool {
+    record.client == goal_page::BROWSER_CLIENT
+        && record.scope == TARGET
+        && record.resource == broker.resource.as_str()
+        && broker.permits_account(record.did.as_str())
+}
+
+pub(super) async fn complete(broker: &Broker, login: VerifiedLogin) -> Response {
+    let Some(grant) = login.rhythms.as_ref() else {
+        return error(StatusCode::FORBIDDEN, "access_denied");
+    };
     let token = nonce();
-    store.grants.insert(
-        fingerprint(&token),
-        Grant {
-            expires: Instant::now() + WORKSPACE_TTL,
-            client: goal_page::BROWSER_CLIENT.into(),
-            browser_goal: Some(TARGET.into()),
-            login,
-        },
-    );
+    let ttl = if let Some(storage) = broker.upstream.workspace_store() {
+        let (Ok(did), Some(upstream)) = (pds::plc_did(&login.did), login.weekly_session) else {
+            return error(StatusCode::BAD_GATEWAY, "temporarily_unavailable");
+        };
+        let mut record = mcp_store::Record::new(
+            did,
+            goal_page::BROWSER_CLIENT.into(),
+            broker.resource.to_string(),
+            TARGET.into(),
+            upstream,
+        );
+        record.expires = mcp_store::now_ms() + DURABLE_WORKSPACE_TTL.as_millis() as u64;
+        record.account_label = Some(grant.account_label().to_owned());
+        if !broker.upstream.valid_workspace_session(&record)
+            || !matches!(
+                storage.put(&workspace_slot(&token), None, &record).await,
+                Ok(true)
+            )
+        {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+        }
+        DURABLE_WORKSPACE_TTL
+    } else {
+        let mut store = broker.store.lock().await;
+        store.prune();
+        if store.grants.len() >= LIMIT {
+            return error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable");
+        }
+        store.grants.insert(
+            fingerprint(&token),
+            Grant {
+                expires: Instant::now() + WORKSPACE_TTL,
+                client: goal_page::BROWSER_CLIENT.into(),
+                browser_goal: Some(TARGET.into()),
+                login,
+            },
+        );
+        WORKSPACE_TTL
+    };
     let mut response = redirect("/home", cookie("", 0));
     response.headers_mut().append(
         header::SET_COOKIE,
-        header::HeaderValue::from_str(&workspace_cookie(&token, WORKSPACE_TTL.as_secs()))
+        header::HeaderValue::from_str(&workspace_cookie(&token, ttl.as_secs()))
             .expect("generated workspace cookie"),
     );
     response
@@ -176,13 +222,21 @@ fn workspace_session(broker: &Broker, grant: &Grant) -> bool {
         && grant.login.rhythms.is_some()
 }
 
-async fn session(broker: &Broker, headers: &HeaderMap) -> Option<BrowserGrant> {
+async fn session(broker: &Broker, headers: &HeaderMap) -> Option<Arc<BrowserGrant>> {
     let token = cookie_value(headers, COOKIE)?;
+    if let Some(storage) = broker.upstream.workspace_store() {
+        let slot = workspace_slot(token);
+        let (_, record) = storage.load(&slot).await.ok()??;
+        if !workspace_record(broker, &record) {
+            return None;
+        }
+        return broker.upstream.restore_workspace(slot, record).await.ok();
+    }
     let mut store = broker.store.lock().await;
     store.prune();
     let grant = store.grants.get(&fingerprint(token))?;
     workspace_session(broker, grant)
-        .then(|| grant.login.rhythms.clone())
+        .then(|| grant.login.rhythms.clone().map(Arc::new))
         .flatten()
 }
 
@@ -233,6 +287,23 @@ async fn sign_out(State(broker): State<Arc<Broker>>, headers: HeaderMap) -> Resp
         return error(StatusCode::FORBIDDEN, "access_denied");
     }
     if let Some(token) = cookie_value(&headers, COOKIE) {
+        if let Some(storage) = broker.upstream.workspace_store() {
+            let slot = workspace_slot(token);
+            for _ in 0..4 {
+                match storage.load(&slot).await {
+                    Ok(None) => return redirect("/planner", workspace_cookie("", 0)),
+                    Ok(Some((version, record))) if workspace_record(&broker, &record) => {
+                        match storage.remove(&slot, &version).await {
+                            Ok(true) => return redirect("/planner", workspace_cookie("", 0)),
+                            Ok(false) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            return error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+        }
         let key = fingerprint(token);
         let mut store = broker.store.lock().await;
         if store

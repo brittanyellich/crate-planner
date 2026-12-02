@@ -45,6 +45,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PLANNER_OPERATOR_DID: ${{ vars.PLANNER_OPERATOR_DID }}
         run: |
+          set -euo pipefail
           : "${CLOUDFLARE_API_TOKEN:?Set the planner-production API token}"
           : "${CLOUDFLARE_ACCOUNT_ID:?Set the planner-production account ID}"
           : "${PLANNER_OPERATOR_DID:?Set the current Planner operator DID}"
@@ -53,15 +54,25 @@ jobs:
           mv wrangler.production.json wrangler.jsonc
           bindings=$(npx --yes wrangler@4.169.0 secret list --format json)
           jq -e 'type == "array"' >/dev/null <<< "$bindings"
-          if jq -e 'any(.[]; .name == "PLANNER_MCP_GRANT_KEY")' >/dev/null <<< "$bindings"; then
+          missing=$(jq -c '
+            [.[].name] as $existing |
+            ["PLANNER_MCP_GRANT_KEY", "PLANNER_WORKSPACE_SESSION_KEY"] - $existing
+          ' <<< "$bindings")
+          if jq -e 'length == 0' >/dev/null <<< "$missing"; then
             npx --yes wrangler@4.169.0 deploy --keep-vars
           else
             umask 077
             secret_file=$(mktemp "${RUNNER_TEMP}/planner-secrets.XXXXXX")
             trap 'rm -f "$secret_file"' EXIT
-            openssl rand -base64 32 |
-              jq -Rn '{PLANNER_MCP_GRANT_KEY: input}' > "$secret_file"
+            jq -r '.[]' <<< "$missing" |
+              while IFS= read -r secret_name; do
+                openssl rand -base64 32 | jq -Rn --arg name "$secret_name" '{($name): input}' || exit 1
+              done |
+              jq -es --argjson expected "$missing" '
+                add | select((keys | sort) == ($expected | sort) and
+                            all(.[]; type == "string" and test("^[A-Za-z0-9+/]{43}=$")))
+              ' > "$secret_file"
             npx --yes wrangler@4.169.0 deploy --keep-vars --secrets-file "$secret_file"
           fi
       - name: Verify public Planner routes
-        run: sh deploy/planner/smoke.sh "$GITHUB_SHA" --require-refresh
+        run: sh deploy/planner/smoke.sh "$GITHUB_SHA" --require-refresh --require-workspace-refresh

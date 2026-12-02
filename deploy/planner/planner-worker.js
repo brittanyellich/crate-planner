@@ -74,7 +74,9 @@ export class PlannerContainer extends DurableObject {
   }
 
   grantStore(request) {
-    if (!this.env.PLANNER_MCP_GRANT_KEY) return new Response(null, { status: 503 });
+    if (!this.env.PLANNER_MCP_GRANT_KEY && !this.env.PLANNER_WORKSPACE_SESSION_KEY) {
+      return new Response(null, { status: 503 });
+    }
     return grantStoreRequest(this.ctx.storage, request);
   }
 
@@ -101,9 +103,12 @@ export class PlannerContainer extends DurableObject {
           env[prefix + setting] = this.env[prefix + setting];
         }
       }
-      if (this.env.PLANNER_MCP_GRANT_KEY) {
+      if (this.env.PLANNER_MCP_GRANT_KEY || this.env.PLANNER_WORKSPACE_SESSION_KEY) {
         await container.interceptOutboundHttp(grantStoreHost, this.ctx.exports.PlannerGrantBridge);
-        env.PLANNER_MCP_GRANT_KEY = this.env.PLANNER_MCP_GRANT_KEY;
+      }
+      if (this.env.PLANNER_MCP_GRANT_KEY) env.PLANNER_MCP_GRANT_KEY = this.env.PLANNER_MCP_GRANT_KEY;
+      if (this.env.PLANNER_WORKSPACE_SESSION_KEY) {
+        env.PLANNER_WORKSPACE_SESSION_KEY = this.env.PLANNER_WORKSPACE_SESSION_KEY;
       }
       container.start({ image, instance: "lite", enableInternet: true, env });
     }
