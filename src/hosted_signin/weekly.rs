@@ -668,11 +668,11 @@ pub(super) fn agent_account_page(request: &Authorize, scope: &str) -> Response {
         )
     })
     .collect::<String>();
-    let account = account_field(None, "AT Protocol handle or DID");
+    let account = account_field(None, "Atmosphere handle");
     page(
         StatusCode::OK,
         format!(
-            r#"<main><section class="card signed-out">{LOGO}<h1>Connect your agent</h1><p>Choose the AT Protocol account whose private Weekly Review Space you want to connect.</p><form method="get" action="/oauth/authorize">{fields}{account}<button class="button primary">Continue</button></form></section></main>"#
+            r#"<main><section class="card signed-out">{LOGO}<h1>Connect your agent</h1><p>Enter the Atmosphere handle for the private Planner Space you want to connect.</p><form method="get" action="/oauth/authorize">{fields}{account}<button class="button primary">Continue</button></form></section></main>"#
         ),
     )
 }
@@ -916,14 +916,14 @@ async fn start_browser_flow(
         let Some(input) = form::<AccountSelection>(headers, body) else {
             return page(
                 StatusCode::BAD_REQUEST,
-                "<p>Enter your AT Protocol handle or DID.</p>".into(),
+                "<p>Enter your Atmosphere handle.</p>".into(),
             );
         };
         let account = input.account.trim();
         if account.is_empty() || account.len() > 253 {
             return page(
                 StatusCode::BAD_REQUEST,
-                "<p>Enter a valid AT Protocol handle or DID.</p>".into(),
+                "<p>Enter a valid Atmosphere handle.</p>".into(),
             );
         }
         Some(account.to_owned())

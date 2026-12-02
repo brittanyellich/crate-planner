@@ -1020,7 +1020,12 @@ async fn weekly_open_signup_isolates_two_browser_and_agent_accounts() {
             .unwrap();
         assert_eq!(callback.status(), StatusCode::OK);
         let html = callback.text().await.unwrap();
-        assert!(html.contains(did));
+        assert!(!html.contains(did));
+        if account.starts_with("did:") {
+            assert!(!html.contains("Atmosphere handle:"));
+        } else {
+            assert!(html.contains(&format!("Atmosphere handle: <code>@{account}</code>")));
+        }
         let csrf = field(&html, "csrf");
         let choose = || {
             http.post(format!("{base}/oauth/consent"))
@@ -1594,7 +1599,7 @@ async fn rhythms_rehearsal(chrome: bool, agent_rhythms: bool) {
         &http,
         &base,
         &pds,
-        (connector_client, false, Some(DID)),
+        (connector_client, false, Some("@First.Fixture.Example")),
         (&resource, scope),
     )
     .await;

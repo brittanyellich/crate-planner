@@ -398,7 +398,7 @@ async fn authorize_selected_grant(
     let response = if let Some(account) = account {
         let chooser = start().send().await.unwrap();
         assert_eq!(chooser.status(), StatusCode::OK);
-        assert!(chooser.text().await.unwrap().contains("handle or DID"));
+        assert!(chooser.text().await.unwrap().contains("Atmosphere handle"));
         start().query(&[("account", account)]).send().await.unwrap()
     } else {
         start().send().await.unwrap()
@@ -486,6 +486,16 @@ async fn authorize_selected_grant(
     let status = answer.status();
     let html = answer.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{html}");
+    if let Some(account) = account {
+        assert!(!html.contains("AT Protocol account:"));
+        if account.starts_with("did:") {
+            assert!(!html.contains("Atmosphere handle:"));
+            assert!(!html.contains(account));
+        } else {
+            let handle = account.trim_start_matches('@').to_ascii_lowercase();
+            assert!(html.contains(&format!("Atmosphere handle: <code>@{handle}</code>")));
+        }
+    }
     let csrf = html
         .split_once("name=\"csrf\" value=\"")
         .unwrap()
