@@ -51,6 +51,17 @@ jobs:
           jq --arg did "$PLANNER_OPERATOR_DID" '.vars.SPACE_MCP_WEEKLY_RELEASE_OPERATOR_DID = $did' \
             wrangler.jsonc > wrangler.production.json
           mv wrangler.production.json wrangler.jsonc
-          npx --yes wrangler@4.169.0 deploy --keep-vars
+          bindings=$(npx --yes wrangler@4.169.0 secret list --format json)
+          jq -e 'type == "array"' >/dev/null <<< "$bindings"
+          if jq -e 'any(.[]; .name == "PLANNER_MCP_GRANT_KEY")' >/dev/null <<< "$bindings"; then
+            npx --yes wrangler@4.169.0 deploy --keep-vars
+          else
+            umask 077
+            secret_file=$(mktemp "${RUNNER_TEMP}/planner-secrets.XXXXXX")
+            trap 'rm -f "$secret_file"' EXIT
+            openssl rand -base64 32 |
+              jq -Rn '{PLANNER_MCP_GRANT_KEY: input}' > "$secret_file"
+            npx --yes wrangler@4.169.0 deploy --keep-vars --secrets-file "$secret_file"
+          fi
       - name: Verify public Planner routes
-        run: sh deploy/planner/smoke.sh "$GITHUB_SHA"
+        run: sh deploy/planner/smoke.sh "$GITHUB_SHA" --require-refresh

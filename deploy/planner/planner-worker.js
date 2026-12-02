@@ -1,5 +1,7 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { releaseRevision } from "./planner-release-revision.js";
+
+import { grantStoreHost, grantStoreRequest, removeExpiredGrants } from "./planner-grant-store.mjs";
 
 const origin = "https://planner.crate.social";
 const port = 8082;
@@ -35,6 +37,14 @@ function workspacePath(path) {
     || (path.startsWith("/planner/assets/") && workspaceAssets.has(path.slice("/planner/assets/".length)));
 }
 
+const containerName = "weekly-production";
+
+export class PlannerGrantBridge extends WorkerEntrypoint {
+  fetch(request) {
+    return this.env.PLANNER.getByName(containerName).grantStore(request);
+  }
+}
+
 export class PlannerContainer extends DurableObject {
   starting;
 
@@ -63,6 +73,15 @@ export class PlannerContainer extends DurableObject {
     }
   }
 
+  grantStore(request) {
+    if (!this.env.PLANNER_MCP_GRANT_KEY) return new Response(null, { status: 503 });
+    return grantStoreRequest(this.ctx.storage, request);
+  }
+
+  alarm() {
+    return removeExpiredGrants(this.ctx.storage);
+  }
+
   async ready() {
     const container = this.ctx.container;
     const image = container.images.base;
@@ -81,6 +100,10 @@ export class PlannerContainer extends DurableObject {
         if (typeof this.env[prefix + setting] === "string") {
           env[prefix + setting] = this.env[prefix + setting];
         }
+      }
+      if (this.env.PLANNER_MCP_GRANT_KEY) {
+        await container.interceptOutboundHttp(grantStoreHost, this.ctx.exports.PlannerGrantBridge);
+        env.PLANNER_MCP_GRANT_KEY = this.env.PLANNER_MCP_GRANT_KEY;
       }
       container.start({ image, instance: "lite", enableInternet: true, env });
     }
@@ -111,7 +134,7 @@ export default {
         !(url.pathname.startsWith("/weekly/assets/") && assets.has(url.pathname.slice(15))))) {
       return new Response("Not found", { status: 404 });
     }
-    const response = await env.PLANNER.getByName("weekly-production").fetch(request);
+    const response = await env.PLANNER.getByName(containerName).fetch(request);
     if (url.pathname === "/healthz" && response.status === 204) {
       const headers = new Headers(response.headers);
       headers.set("X-Planner-Revision", releaseRevision);

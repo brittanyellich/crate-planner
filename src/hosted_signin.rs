@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod goal_page;
+mod mcp_store;
 pub(crate) mod pds;
 mod private;
 mod rhythm_agent;
@@ -81,6 +82,23 @@ trait Upstream: Send + Sync {
     fn metadata(&self) -> Value;
     fn browser_pds_origin(&self) -> Option<String> {
         None
+    }
+    fn mcp_store(&self) -> Option<&mcp_store::GrantStore> {
+        None
+    }
+    fn accepts_mcp_session(
+        &self,
+        _: &atrium_api::types::string::Did,
+        _: &atrium_oauth::store::session::Session,
+    ) -> bool {
+        false
+    }
+    fn restore_mcp(
+        &self,
+        _: String,
+        _: atrium_api::types::string::Did,
+    ) -> LoginResult<Arc<rhythm_agent::AgentGrant>> {
+        Box::pin(async { Err(()) })
     }
     fn selects_account(&self) -> bool {
         false
@@ -150,6 +168,7 @@ struct Approval {
 }
 
 struct Code {
+    renewable: bool,
     expires: Instant,
     request: Authorize,
     login: VerifiedLogin,
@@ -270,10 +289,12 @@ struct Authorize {
 #[derive(Deserialize)]
 struct Exchange {
     grant_type: String,
-    code: String,
-    redirect_uri: String,
-    resource: String,
-    code_verifier: String,
+    code: Option<String>,
+    redirect_uri: Option<String>,
+    resource: Option<String>,
+    code_verifier: Option<String>,
+    refresh_token: Option<String>,
+    scope: Option<String>,
     client_id: Option<String>,
     client_secret: Option<String>,
 }
@@ -697,7 +718,14 @@ async fn callback(
         "Connect Claude to Planner"
     };
     if matches!(broker.scope, weekly::SCOPE | rhythm_agent::SCOPE) {
-        return weekly::consent_page(title, description, &account, &csrf, button);
+        let renewable = !is_browser
+            && broker.scope == rhythm_agent::SCOPE
+            && broker.upstream.mcp_store().is_some()
+            && store
+                .approvals
+                .get(binding)
+                .is_some_and(|approval| approval.login.weekly_session.is_some());
+        return weekly::consent_page(title, description, &account, &csrf, button, renewable);
     }
     no_store((
         [(header::CONTENT_SECURITY_POLICY, "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")],
@@ -709,6 +737,7 @@ async fn callback(
 struct Decision {
     csrf: String,
     decision: String,
+    stay_connected: Option<String>,
 }
 
 fn expired_browser_consent(broker: &Broker) -> Response {
@@ -780,6 +809,10 @@ async fn consent(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: By
     store.codes.insert(
         fingerprint(&code),
         Code {
+            renewable: choice.stay_connected.as_deref() == Some("yes")
+                && broker.scope == rhythm_agent::SCOPE
+                && broker.upstream.mcp_store().is_some()
+                && approval.login.weekly_session.is_some(),
             expires: Instant::now() + CODE_TTL,
             request: approval.request,
             login: approval.login,
@@ -855,23 +888,40 @@ async fn exchange(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: B
     else {
         return invalid_client();
     };
-    if request.grant_type != "authorization_code"
-        || !opaque(&request.code)
-        || request.resource != broker.resource.as_str()
-        || !verifier(&request.code_verifier)
-    {
+    if request.grant_type == "refresh_token" {
+        return refresh_mcp(
+            &broker,
+            &client,
+            request.refresh_token.as_deref(),
+            request.resource.as_deref(),
+            request.scope.as_deref(),
+        )
+        .await;
+    }
+    if request.grant_type != "authorization_code" {
+        return error(StatusCode::BAD_REQUEST, "unsupported_grant_type");
+    }
+    let (Some(code_token), Some(redirect_uri), Some(resource), Some(code_verifier)) = (
+        request.code,
+        request.redirect_uri,
+        request.resource,
+        request.code_verifier,
+    ) else {
+        return error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    if !opaque(&code_token) || resource != broker.resource.as_str() || !verifier(&code_verifier) {
         return error(StatusCode::BAD_REQUEST, "invalid_grant");
     }
     let mut store = broker.store.lock().await;
     store.prune();
-    let key = fingerprint(&request.code);
+    let key = fingerprint(&code_token);
     let Some(code) = store.codes.get(&key) else {
         return error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
-    let challenge = URL_SAFE_NO_PAD.encode(fingerprint(&request.code_verifier));
+    let challenge = URL_SAFE_NO_PAD.encode(fingerprint(&code_verifier));
     if code.request.client_id != client
-        || code.request.redirect_uri != request.redirect_uri
-        || code.request.resource != request.resource
+        || code.request.redirect_uri != redirect_uri
+        || code.request.resource != resource
         || !bool::from(
             challenge
                 .as_bytes()
@@ -887,6 +937,10 @@ async fn exchange(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: B
         .codes
         .remove(&key)
         .expect("code is present under lock");
+    if code.renewable {
+        drop(store);
+        return create_mcp(&broker, client, code.login).await;
+    }
     let token = nonce();
     store.grants.insert(
         fingerprint(&token),
@@ -902,6 +956,130 @@ async fn exchange(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: B
     ))
 }
 
+fn durable_unavailable() -> Response {
+    error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+}
+
+fn invalid_grant() -> Response {
+    error(StatusCode::BAD_REQUEST, "invalid_grant")
+}
+
+fn renewable_tokens(scope: &str, pair: mcp_store::Pair, expires: u64) -> Response {
+    no_store(json_response(json!({
+        "access_token": pair.access, "refresh_token": pair.refresh, "token_type": "Bearer",
+        "scope": scope, "expires_in": expires
+    })))
+}
+
+async fn create_mcp(broker: &Broker, client: String, login: VerifiedLogin) -> Response {
+    let (Some(store), Some(session), Ok(did)) = (
+        broker.upstream.mcp_store(),
+        login.weekly_session,
+        pds::plc_did(&login.did),
+    ) else {
+        return invalid_grant();
+    };
+    if !broker.permits_account(did.as_str()) || !broker.upstream.accepts_mcp_session(&did, &session)
+    {
+        return invalid_grant();
+    }
+    let id = nonce();
+    let mut record = mcp_store::Record::new(
+        did,
+        client,
+        broker.resource.to_string(),
+        broker.scope.into(),
+        session,
+    );
+    let pair = record.rotate(&id, store);
+    if !matches!(store.put(&id, None, &record).await, Ok(true)) {
+        return durable_unavailable();
+    }
+    renewable_tokens(broker.scope, pair, record.access_seconds())
+}
+
+fn matches_mcp_profile(broker: &Broker, record: &mcp_store::Record) -> bool {
+    record.resource == broker.resource.as_str()
+        && record.scope == broker.scope
+        && broker.permits_account(record.did.as_str())
+        && broker.knows_client(&record.client)
+        && record.client != goal_page::BROWSER_CLIENT
+}
+
+async fn refresh_mcp(
+    broker: &Broker,
+    client: &str,
+    token: Option<&str>,
+    resource: Option<&str>,
+    scope: Option<&str>,
+) -> Response {
+    let Some(store) = broker.upstream.mcp_store() else {
+        return error(StatusCode::BAD_REQUEST, "unsupported_grant_type");
+    };
+    let Some((token, id)) =
+        token.and_then(|token| store.refresh_family(token).map(|id| (token, id)))
+    else {
+        return invalid_grant();
+    };
+    if resource.is_some_and(|resource| resource != broker.resource.as_str()) {
+        return error(StatusCode::BAD_REQUEST, "invalid_target");
+    }
+    if scope.is_some_and(|scope| scope != broker.scope) {
+        return error(StatusCode::BAD_REQUEST, "invalid_scope");
+    }
+    for _ in 0..4 {
+        let (version, mut record) = match store.load(id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return invalid_grant(),
+            Err(_) => return durable_unavailable(),
+        };
+        if record.client != client || !matches_mcp_profile(broker, &record) {
+            return invalid_grant();
+        }
+        if !record.matches_refresh(token) {
+            // An authenticated old refresh token proves reuse in this family.
+            match store.remove(id, &version).await {
+                Ok(true) => return invalid_grant(),
+                Ok(false) => continue,
+                Err(_) => return durable_unavailable(),
+            }
+        }
+        let pair = record.rotate(id, store);
+        match store.put(id, Some(&version), &record).await {
+            Ok(true) => return renewable_tokens(broker.scope, pair, record.access_seconds()),
+            Ok(false) => continue,
+            Err(_) => return durable_unavailable(),
+        }
+    }
+    durable_unavailable()
+}
+
+async fn revoke_mcp(
+    store: &mcp_store::GrantStore,
+    id: &str,
+    client: &str,
+    token: &str,
+) -> Response {
+    for _ in 0..4 {
+        let (version, record) = match store.load(id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return no_store(StatusCode::OK.into_response()),
+            Err(_) => return durable_unavailable(),
+        };
+        if record.client != client
+            || !(record.matches_access(token) || record.matches_refresh(token))
+        {
+            return no_store(StatusCode::OK.into_response());
+        }
+        match store.remove(id, &version).await {
+            Ok(true) => return no_store(StatusCode::OK.into_response()),
+            Ok(false) => continue,
+            Err(_) => return durable_unavailable(),
+        }
+    }
+    durable_unavailable()
+}
+
 async fn revoke(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: Bytes) -> Response {
     let Some(request) = form::<Revoke>(&headers, &body) else {
         return error(StatusCode::BAD_REQUEST, "invalid_request");
@@ -910,6 +1088,12 @@ async fn revoke(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: Byt
     else {
         return invalid_client();
     };
+    if let Some(store) = broker.upstream.mcp_store()
+        && let Some(id) =
+            mcp_store::family_id(&request.token).or_else(|| store.refresh_family(&request.token))
+    {
+        return revoke_mcp(store, id, &client, &request.token).await;
+    }
     let mut store = broker.store.lock().await;
     store.prune();
     let key = fingerprint(&request.token);
@@ -923,49 +1107,106 @@ async fn revoke(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: Byt
     no_store(StatusCode::OK.into_response())
 }
 
+fn bearer_challenge(broker: &Broker, invalid_token: bool) -> Response {
+    let error = if invalid_token {
+        r#", error="invalid_token""#
+    } else {
+        ""
+    };
+    let challenge = format!(
+        "Bearer resource_metadata=\"{}{}\", scope=\"{}\"{error}",
+        broker.issuer, METADATA_PATH, broker.scope
+    );
+    no_store(
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, challenge)],
+        )
+            .into_response(),
+    )
+}
+
+fn log_mcp_denial(reason: &'static str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = mcp_store::now_ms();
+    let _ = LAST
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            (now.saturating_sub(last) >= 5_000).then_some(now)
+        })
+        .map(|_| eprintln!("planner_mcp_auth_denied reason={reason}"));
+}
+
 async fn bearer(State(broker): State<Arc<Broker>>, mut request: Request, next: Next) -> Response {
     let mut auth = request.headers().get_all(header::AUTHORIZATION).iter();
-    let token = auth
+    let Some(token) = auth
         .next()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("bearer") && opaque(value) && auth.next().is_none()
-        })
-        .map(|(_, value)| fingerprint(value));
-    let grant = if let Some(token) = token {
-        let mut store = broker.store.lock().await;
-        store.prune();
-        store
-            .grants
-            .get(&token)
-            .filter(|grant| {
-                broker.permits_account(&grant.login.did)
-                    && grant.client != goal_page::BROWSER_CLIENT
-                    && broker.knows_client(&grant.client)
-            })
-            .map(|grant| {
-                (
-                    grant.login.goals.clone(),
-                    grant.login.weekly.clone(),
-                    grant.login.rhythm_agent.clone(),
-                )
-            })
-    } else {
-        None
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer") && auth.next().is_none())
+        .map(|(_, token)| token)
+    else {
+        return bearer_challenge(&broker, false);
     };
-    let Some((goals, weekly, rhythm_agent)) = grant else {
-        let challenge = format!(
-            "Bearer resource_metadata=\"{}{}\", scope=\"{}\"",
-            broker.issuer, METADATA_PATH, broker.scope
-        );
-        return no_store(
+    if let (Some(durable), Some(id)) = (broker.upstream.mcp_store(), mcp_store::family_id(token)) {
+        let record = match durable.load(id).await {
+            Ok(Some((_, record))) => record,
+            Ok(None) => {
+                log_mcp_denial("family_missing_or_expired");
+                return bearer_challenge(&broker, true);
+            }
+            Err(_) => {
+                log_mcp_denial("grant_store_unavailable");
+                return durable_unavailable();
+            }
+        };
+        if !record.has_access(token) || !matches_mcp_profile(&broker, &record) {
+            log_mcp_denial(
+                if record.matches_access(token) && mcp_store::now_ms() >= record.access_expires {
+                    "access_expired"
+                } else {
+                    "access_binding_rejected"
+                },
+            );
+            return bearer_challenge(&broker, true);
+        }
+        let Ok(agent) = broker.upstream.restore_mcp(id.to_owned(), record.did).await else {
+            log_mcp_denial("upstream_session_unavailable");
+            return match durable.load(id).await {
+                Ok(None) => bearer_challenge(&broker, true),
+                _ => durable_unavailable(),
+            };
+        };
+        request.extensions_mut().insert(agent);
+        request.headers_mut().remove(header::AUTHORIZATION);
+        return no_store(next.run(request).await);
+    }
+    if !opaque(token) {
+        return bearer_challenge(&broker, true);
+    }
+    let key = fingerprint(token);
+    let mut store = broker.store.lock().await;
+    let grant = store
+        .grants
+        .get(&key)
+        .filter(|grant| {
+            grant.expires > Instant::now()
+                && broker.permits_account(&grant.login.did)
+                && grant.client != goal_page::BROWSER_CLIENT
+                && broker.knows_client(&grant.client)
+        })
+        .map(|grant| {
             (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, challenge)],
+                grant.login.goals.clone(),
+                grant.login.weekly.clone(),
+                grant.login.rhythm_agent.clone().map(Arc::new),
             )
-                .into_response(),
-        );
+        });
+    store.prune();
+    drop(store);
+    let Some((goals, weekly, rhythm_agent)) = grant else {
+        log_mcp_denial("transient_grant_expired_or_missing");
+        return bearer_challenge(&broker, true);
     };
     if let Some(goals) = goals {
         request.extensions_mut().insert(goals);
@@ -996,6 +1237,9 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
         let methods = json!(["none", "client_secret_basic", "client_secret_post"]);
         metadata["token_endpoint_auth_methods_supported"] = methods.clone();
         metadata["revocation_endpoint_auth_methods_supported"] = methods;
+    }
+    if broker.upstream.mcp_store().is_some() {
+        metadata["grant_types_supported"] = json!(["authorization_code", "refresh_token"]);
     }
     let resource = json!({"resource":broker.resource.as_str(),"authorization_servers":[issuer],
         "scopes_supported":[scope],"bearer_methods_supported":["header"]});
@@ -1215,6 +1459,14 @@ pub(crate) async fn run(
             );
         }
         upstream = upstream.with_rhythm_agent()?;
+        if let Ok(path) = env::var("PLANNER_MCP_GRANT_KEY_PATH") {
+            let store = mcp_store::GrantStore::open(Path::new(&path))
+                .map_err(|_| "could not open Planner MCP grant encryption key")?;
+            if !matches!(store.load(&nonce()).await, Ok(None)) {
+                return Err("Planner MCP grant storage bridge is unavailable".into());
+            }
+            upstream = upstream.with_mcp_store(store);
+        }
     }
     let broker = Arc::new(Broker {
         resource,

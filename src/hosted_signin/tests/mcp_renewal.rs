@@ -1,0 +1,441 @@
+use super::*;
+
+use crate::mcp_account::tests::MemoryPds;
+use space_templates::{TemplatePackage, personal::PersonalSpace};
+
+const CLIENT: &str = "connector-a";
+
+use super::weekly_preview::{ProcessIssuer, process_issuer_router};
+
+const ORIGIN: &str = "https://planner-workspace-fixture.example";
+
+fn package() -> TemplatePackage {
+    TemplatePackage::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/planner")).unwrap()
+}
+
+#[tokio::test]
+async fn durable_mcp_app_process() {
+    let Ok(address_path) = env::var("PLANNER_MCP_FIXTURE_ADDRESS") else {
+        return;
+    };
+    let setting = |name| env::var(name).unwrap();
+    let storage = Url::parse(&setting("PLANNER_MCP_FIXTURE_STORE")).unwrap();
+    let key = setting("PLANNER_MCP_FIXTURE_KEY");
+    let upstream = pds::PdsLogin::new(ORIGIN, DID, PDS, &setting("PLANNER_MCP_FIXTURE_SIGNING"))
+        .unwrap()
+        .with_transport(ProcessIssuer(setting("PLANNER_MCP_FIXTURE_ISSUER")))
+        .with_weekly_release(package(), "weekly")
+        .unwrap()
+        .with_weekly_accounts(DID)
+        .unwrap()
+        .with_rhythm_agent()
+        .unwrap()
+        .with_mcp_store(mcp_store::GrantStore::at(Path::new(&key), storage).unwrap());
+    let broker = Arc::new(Broker {
+        resource: Url::parse(&format!("{ORIGIN}/mcp")).unwrap(),
+        issuer: ORIGIN.into(),
+        operator: DID.into(),
+        scope: rhythm_agent::SCOPE,
+        goal_editing: false,
+        goal_space_key: None,
+        clients: [CLIENT, "connector-b"]
+            .into_iter()
+            .map(|client| {
+                (
+                    client.into(),
+                    Client {
+                        secret: fingerprint(&fixture_secret(client)),
+                    },
+                )
+            })
+            .collect(),
+        upstream: Box::new(upstream),
+        store: Default::default(),
+        starts: tokio::sync::Semaphore::new(4),
+    });
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    std::fs::write(
+        address_path,
+        format!("http://{}", socket.local_addr().unwrap()),
+    )
+    .unwrap();
+    axum::serve(socket, router(Catalog::default(), broker))
+        .await
+        .unwrap();
+}
+
+struct FixtureProcess(std::process::Child);
+
+impl Drop for FixtureProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn start_process(
+    storage: &str,
+    issuer: &str,
+    key: &Path,
+    signing: &Path,
+) -> (String, FixtureProcess) {
+    let directory = tempfile::tempdir().unwrap();
+    let address = directory.path().join("ready");
+    let mut child = FixtureProcess(
+        std::process::Command::new(env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("hosted_signin::tests::mcp_renewal::durable_mcp_app_process")
+            .env("PLANNER_MCP_FIXTURE_ADDRESS", &address)
+            .env("PLANNER_MCP_FIXTURE_STORE", storage)
+            .env("PLANNER_MCP_FIXTURE_ISSUER", issuer)
+            .env("PLANNER_MCP_FIXTURE_KEY", key)
+            .env("PLANNER_MCP_FIXTURE_SIGNING", signing)
+            .spawn()
+            .unwrap(),
+    );
+    let address = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "fixture broker exited at startup"
+            );
+            if let Ok(value) = std::fs::read_to_string(&address)
+                && Url::parse(&value).is_ok()
+            {
+                break value;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    (address, child)
+}
+
+#[tokio::test]
+async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revoked() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::Method;
+    use axum::routing::any;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FixtureStore {
+        records: Mutex<HashMap<String, (String, Bytes)>>,
+    }
+    async fn storage_request(
+        State(storage): State<Arc<FixtureStore>>,
+        AxumPath(id): AxumPath<String>,
+        method: Method,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let mut records = storage.records.lock().unwrap();
+        if method == Method::GET {
+            return match records.get(&id) {
+                Some((version, body)) => {
+                    ([(header::ETAG, version.clone())], body.clone()).into_response()
+                }
+                None => StatusCode::NOT_FOUND.into_response(),
+            };
+        }
+        match (
+            records.get(&id),
+            headers.get(header::IF_MATCH),
+            headers.get(header::IF_NONE_MATCH),
+        ) {
+            (None, None, Some(star)) if star == "*" && method == Method::PUT => {
+                records.insert(id, (nonce(), body));
+                StatusCode::CREATED.into_response()
+            }
+            (Some((version, _)), Some(found), None) if found == version.as_str() => {
+                if method == Method::DELETE {
+                    records.remove(&id);
+                } else {
+                    assert_eq!(method, Method::PUT);
+                    records.insert(id, (nonce(), body));
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+            _ => StatusCode::PRECONDITION_FAILED.into_response(),
+        }
+    }
+
+    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        (
+            base,
+            tokio::spawn(async move { axum::serve(socket, app).await.unwrap() }),
+        )
+    }
+
+    async fn response_json(response: reqwest::Response) -> Value {
+        serde_json::from_slice(&response.error_for_status().unwrap().bytes().await.unwrap())
+            .unwrap()
+    }
+
+    let storage = Arc::new(FixtureStore::default());
+    let (storage_url, storage_task) = serve(
+        Router::new()
+            .route("/v1/grant/{id}", any(storage_request))
+            .with_state(storage.clone()),
+    )
+    .await;
+    let key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key.path(), [42; 32]).unwrap();
+    let storage_url = format!("{storage_url}/v1/grant/");
+    let grant_store =
+        mcp_store::GrantStore::at(key.path(), Url::parse(&storage_url).unwrap()).unwrap();
+    let signing = fixture_key();
+    let origin = ORIGIN;
+    let resource = format!("{origin}/mcp");
+    let scope = rhythm_agent::SCOPE;
+    let (profile, _, _) = weekly::WeeklyConfig::release(package(), DID, "weekly").unwrap();
+    let pds = SyntheticPds::default();
+    let records = Arc::new(MemoryPds::for_owner(DID, "weekly"));
+    PersonalSpace::with_key(&package(), DID, "weekly")
+        .unwrap()
+        .install(records.as_ref())
+        .await
+        .unwrap();
+    {
+        let mut fixture = pds.0.lock().unwrap();
+        fixture.renewable_agent = true;
+        fixture.browser_access_ttl = Some(300);
+        fixture.owners.insert(DID.into(), records);
+        fixture.approved_apps.insert(
+            format!("{origin}{AT_CLIENT}"),
+            format!(
+                "atproto {}",
+                profile.rhythm_agent_scopes().unwrap().join(" ")
+            ),
+        );
+    }
+    let (issuer, issuer_task) = serve(process_issuer_router(pds.clone())).await;
+    let restart = || start_process(&storage_url, &issuer, key.path(), signing.path());
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let (first, first_task) = restart().await;
+    let metadata = response_json(
+        http.get(format!("{first}/.well-known/oauth-authorization-server"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        metadata["grant_types_supported"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(metadata["scopes_supported"], json!([scope]));
+    let browser_metadata = response_json(
+        http.get(format!("{first}{}", weekly::BROWSER_METADATA))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        browser_metadata["grant_types"],
+        json!(["authorization_code"])
+    );
+    let unrenewed = authorize_selected_grant(
+        &http,
+        &first,
+        &pds,
+        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (&resource, scope),
+        false,
+    )
+    .await;
+    assert!(unrenewed.get("refresh_token").is_none());
+    assert!(storage.records.lock().unwrap().is_empty());
+    let issued = authorize_selected_grant(
+        &http,
+        &first,
+        &pds,
+        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (&resource, scope),
+        true,
+    )
+    .await;
+    let access = issued["access_token"].as_str().unwrap();
+    let refresh = issued["refresh_token"].as_str().unwrap();
+    let family = grant_store.refresh_family(refresh).unwrap();
+
+    let mcp = |base: &str, token: &str, body: Value| {
+        http.post(format!("{base}/mcp"))
+            .header(header::HOST, "planner-workspace-fixture.example")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .bearer_auth(token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+    };
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    assert_eq!(
+        mcp(&first, access, list.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let (version, mut stored) = grant_store.load(family).await.unwrap().unwrap();
+    assert_eq!(stored.did.as_str(), DID);
+    {
+        let entries = storage.records.lock().unwrap();
+        let ciphertext = &entries[family].1;
+        for needle in [
+            DID,
+            refresh,
+            stored.upstream.token_set.refresh_token.as_deref().unwrap(),
+        ] {
+            assert!(
+                !ciphertext
+                    .windows(needle.len())
+                    .any(|chunk| chunk == needle.as_bytes())
+            );
+        }
+    }
+    stored.access_expires = 1;
+    stored.upstream.token_set.expires_at = Some(atrium_api::types::string::Datetime::now());
+    pds.0
+        .lock()
+        .unwrap()
+        .grants
+        .remove(&stored.upstream.token_set.access_token);
+    assert!(
+        grant_store
+            .put(family, Some(&version), &stored)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        mcp(&first, access, list.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let renew = |base: &str, token: &str, target: &str| {
+        http.post(format!("{base}/oauth/token")).form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", CLAUDE_PUBLIC_CLIENT),
+            ("refresh_token", token),
+            ("resource", target),
+        ])
+    };
+    let renewed = response_json(renew(&first, refresh, &resource).send().await.unwrap()).await;
+    assert_eq!(renewed["scope"], scope);
+    assert!(renewed["refresh_token"] != issued["refresh_token"]);
+    drop(first_task);
+
+    let (second, second_task) = restart().await;
+    let prior_refresh = renewed["refresh_token"].as_str().unwrap();
+    let wrong_client = http
+        .post(format!("{second}/oauth/token"))
+        .basic_auth("connector-b", Some(fixture_secret("connector-b")))
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", prior_refresh),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_client.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        renew(&second, prior_refresh, "https://other.example/mcp")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let after_restart = response_json(
+        renew(&second, prior_refresh, &resource)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let access = after_restart["access_token"].as_str().unwrap();
+    let refresh = after_restart["refresh_token"].as_str().unwrap();
+    let write = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"planner_calendar_set","arguments":{"date":"2027-01-05","events":[{
+            "id":"renewal","title":"Renewed after restart","start":"2027-01-05T10:00:00-08:00","end":"2027-01-05T10:30:00-08:00"
+        }]}
+    }});
+    let saved = response_json(mcp(&second, access, write).send().await.unwrap()).await;
+    assert_eq!(
+        saved["result"]["structuredContent"]["eventCount"], 1,
+        "{saved}"
+    );
+    let read = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+        "name":"planner_daily_context","arguments":{"period":"2027-01-05"}
+    }});
+    let result = response_json(mcp(&second, access, read).send().await.unwrap()).await;
+    assert!(result.to_string().contains("Renewed after restart"));
+    assert_eq!(pds.0.lock().unwrap().browser_rotations, 1);
+    assert_eq!(
+        http.post(format!("{second}/oauth/revoke"))
+            .form(&[("client_id", CLAUDE_PUBLIC_CLIENT), ("token", refresh)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert!(grant_store.load(family).await.unwrap().is_none());
+    drop(second_task);
+
+    let (third, third_task) = restart().await;
+    assert_eq!(
+        mcp(&third, access, list).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        renew(&third, refresh, &resource)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let issued_again = authorize_selected_grant(
+        &http,
+        &third,
+        &pds,
+        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (&resource, scope),
+        true,
+    )
+    .await;
+    let old = issued_again["refresh_token"].as_str().unwrap();
+    let rotated = response_json(renew(&third, old, &resource).send().await.unwrap()).await;
+    assert_eq!(
+        renew(&third, old, &resource).send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let current = rotated["refresh_token"].as_str().unwrap();
+    assert_eq!(
+        renew(&third, current, &resource)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    drop(third_task);
+    issuer_task.abort();
+    storage_task.abort();
+}

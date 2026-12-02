@@ -555,12 +555,18 @@ pub(super) fn consent_page(
     account: &str,
     csrf: &str,
     button: &str,
+    renewable: bool,
 ) -> Response {
     let header = header("");
+    let stay_connected = if renewable {
+        r#"<label><input type="checkbox" name="stay_connected" value="yes"> Keep this connector signed in for up to 30 days. You can disconnect it at any time.</label>"#
+    } else {
+        ""
+    };
     page(
         StatusCode::OK,
         format!(
-            r#"{header}<main><section class="card signed-out">{LOGO}<h1>{title}</h1><p>{description}</p>{account}<form action="/oauth/consent" method="post"><input type="hidden" name="csrf" value="{csrf}"><button class="button primary" name="decision" value="allow">{button}</button> <button class="button outline" name="decision" value="deny">Cancel</button></form></section></main>"#
+            r#"{header}<main><section class="card signed-out">{LOGO}<h1>{title}</h1><p>{description}</p>{account}<form action="/oauth/consent" method="post"><input type="hidden" name="csrf" value="{csrf}">{stay_connected}<button class="button primary" name="decision" value="allow">{button}</button> <button class="button outline" name="decision" value="deny">Cancel</button></form></section></main>"#
         ),
     )
 }
