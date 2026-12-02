@@ -38,3 +38,11 @@ if [ "${2:-}" = "--require-refresh" ]; then
     curl -fsS --max-time 30 "$origin/.well-known/oauth-authorization-server" |
         jq -e --arg origin "$origin" '.issuer == $origin and .token_endpoint == ($origin + "/oauth/token") and (.grant_types_supported | index("refresh_token") != null)' >/dev/null
 fi
+
+if [ "${3:-}" = "--require-workspace-refresh" ]; then
+    curl -fsS --max-time 30 "$origin/oauth/atproto/planner-client-metadata.json" |
+        jq -e --arg origin "$origin" '
+            .client_id == ($origin + "/oauth/atproto/planner-client-metadata.json") and
+            .grant_types == ["authorization_code", "refresh_token"]
+        ' >/dev/null
+fi
