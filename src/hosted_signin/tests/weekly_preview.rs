@@ -1592,6 +1592,7 @@ async fn rhythms_rehearsal(chrome: bool, agent_rhythms: bool) {
             .unwrap();
         let metadata: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(metadata["client_id"], muse_id);
+        assert_eq!(metadata["grant_types"], json!(["authorization_code"]));
         assert_eq!(metadata["scope"], rhythm_agent::SCOPE);
         assert_eq!(metadata["redirect_uris"], json!([MUSE_REDIRECT]));
         &muse_id
