@@ -232,10 +232,15 @@ function button(label, work){
  el.addEventListener('click',()=>run(work));
  return el;
 }
-async function run(work){
- if(busy)return;
+async function run(work,{reportError=true}={}){
+ if(busy)return false;
  busy=true;
- try{await work()}catch(error){status(error.message)}finally{busy=false}
+ try{return await work()}
+ catch(error){
+  if(!reportError)throw error;
+  status(error.message);
+  return false;
+ }finally{busy=false}
 }
 function schedule(context){
  const events=context.calendarEvents||[];
@@ -279,7 +284,7 @@ function openMeetingNotes(event){
  const previous=meetingRows.find(row=>row.value.eventId===event.id);
  const key=previous?.rkey||plannerTaskKey();
  const record=previous?.value||{$type:meetingNoteCollection,date:selected(),eventId:event.id,title:event.title};
- openPlannerNotes({title:event.title,record,save:updated=>save({collection:meetingNoteCollection,key,previous:previous?.value||null,record:updated})});
+ openPlannerNotes({title:event.title,record,save:updated=>run(()=>save({collection:meetingNoteCollection,key,previous:previous?.value||null,record:updated}),{reportError:false})});
 }
 function populateMeetingForm(){
  const existing=meetingRows.find(row=>row.value.eventId===$('meeting-event').value);
@@ -475,7 +480,10 @@ function render(){
   const steps=checklist(row,update);
   const remove=button('Delete to-do',()=>removeTask(row));
   remove.classList.add('task-menu-destructive');
-  const notes=button('Notes',()=>{menu.open=false;openPlannerNotes({title:task.title,record:task,save:update});});
+  const notes=button('Notes',()=>{
+   menu.open=false;
+   openPlannerNotes({title:task.title,record:task,save:record=>run(()=>updateTask(row,record),{reportError:false})});
+  });
   panel.append(notes,priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
   li.append(steps);
   $('tasks').append(li);
