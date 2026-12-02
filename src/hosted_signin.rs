@@ -636,14 +636,24 @@ async fn callback(
         }
         return weekly::setup_error("This account doesn’t have a Planner Space.");
     }
-    let account = if broker.upstream.selects_account() {
-        format!(
-            "<p>AT Protocol account: <code>{}</code></p>",
-            goal_page::escape(&login.did)
-        )
-    } else {
-        String::new()
-    };
+    // The callback above verifies the DID selected when the handle was resolved.
+    let account = pending
+        .request
+        .account
+        .as_deref()
+        .and_then(|value| {
+            atrium_api::types::string::Handle::new(
+                value.trim_start_matches('@').to_ascii_lowercase(),
+            )
+            .ok()
+        })
+        .map(|handle| {
+            format!(
+                "<p>Atmosphere handle: <code>@{}</code></p>",
+                goal_page::escape(handle.as_str())
+            )
+        })
+        .unwrap_or_default();
     let mut store = broker.store.lock().await;
     store.prune();
     if store.approvals.len() >= LIMIT {
@@ -670,7 +680,7 @@ async fn callback(
         )
     } else if setup {
         (
-            "Create a private Space on your AT Protocol account to store your weekly reflections. You’ll sign in separately to read and save reflections.",
+            "Create a private Space on your Atmosphere account to store your weekly reflections. You’ll sign in separately to read and save reflections.",
             "Create Planner Space",
         )
     } else if broker.scope == rhythm_agent::SCOPE && !is_browser {
