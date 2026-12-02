@@ -150,7 +150,7 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
         planner::period_range("weekly-review", week)
             .and_then(|_| planner::period_range("weekly-review", closed))
             .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
-        let Json(mut today) = self.load_daily_context(day).await?;
+        let Json(mut today) = self.daily_context(day, true).await?;
         let space = self
             .personal("planner")
             .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
@@ -212,6 +212,10 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
     }
 
     pub(crate) async fn load_daily_context(&self, period: &str) -> ResultJson {
+        self.daily_context(period, false).await
+    }
+
+    async fn daily_context(&self, period: &str, include_later_tasks: bool) -> ResultJson {
         use chrono::{Datelike, NaiveDate};
         self.require_record_access()
             .await
@@ -303,6 +307,27 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
         } else {
             Vec::new()
         };
+        let later_tasks = include_later_tasks.then(|| {
+            let week_end =
+                from + chrono::Days::new(u64::from(6 - from.weekday().num_days_from_monday()));
+            let mut later: Vec<_> = tasks
+                .iter()
+                .filter(|row| {
+                    let task = &row["value"];
+                    !matches!(task["status"].as_str(), Some("done" | "dropped"))
+                        && task["plannedFor"]
+                            .as_str()
+                            .and_then(date)
+                            .is_some_and(|day| day > from && day <= week_end)
+                })
+                .collect();
+            later.sort_by(|a, b| {
+                a["value"]["plannedFor"]
+                    .as_str()
+                    .cmp(&b["value"]["plannedFor"].as_str())
+            });
+            json!(later)
+        });
         tasks.retain(|row| {
             let task = &row["value"];
             if task["status"] == "done" {
@@ -371,8 +396,10 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
                 events.extend(day_events);
             }
         }
-        Ok(Json(
-            json!({"period":period,"days":days,"tasks":tasks,"earlierTasks":earlier_tasks,"somedayTasks":someday_tasks,"meetingNotes":meetings,"meetingActions":meeting_actions,"calendarEvents":events,"routines":routines,"routineLogs":routine_logs,"triageEvidence":prior_triage}),
-        ))
+        let mut result = json!({"period":period,"days":days,"tasks":tasks,"earlierTasks":earlier_tasks,"somedayTasks":someday_tasks,"meetingNotes":meetings,"meetingActions":meeting_actions,"calendarEvents":events,"routines":routines,"routineLogs":routine_logs,"triageEvidence":prior_triage});
+        if let Some(later) = later_tasks {
+            result["laterTasks"] = later;
+        }
+        Ok(Json(result))
     }
 }
