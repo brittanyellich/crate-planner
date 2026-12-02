@@ -190,6 +190,20 @@ function renderDailyPrompts(data){
  $('daily-prompts').hidden=['plan-prompt','review-prompt','yesterday-prompt'].every(id=>$(id).hidden);
 }
 const openSteps=new Set();
+const taskOrderKey='planner:home-order:'+(document.documentElement.dataset.plannerDid||'preview')+':'+dateString(today);
+let draggedTask;
+function orderedTasks(rows){
+ try{
+  const keys=JSON.parse(localStorage.getItem(taskOrderKey)||'[]');
+  const index=new Map(keys.map((key,i)=>[key,i]));
+  return rows.toSorted((a,b)=>(index.get(a.rkey)??Infinity)-(index.get(b.rkey)??Infinity));
+ }catch{return rows;}
+}
+function moveNextTask(list,source,target,after=false){
+ if(!source||!target||source===target||source.parentElement!==list||target.parentElement!==list)return;
+ target[after?'after':'before'](source);
+ try{localStorage.setItem(taskOrderKey,JSON.stringify([...list.children].map(row=>row.dataset.taskKey)));}catch{}
+}
 let promptData=null;
 setInterval(()=>{if(promptData)renderDailyPrompts(promptData)},30000);
 function render(data,token){
@@ -242,7 +256,7 @@ function render(data,token){
   li.append(line,steps);return li;
  };
  const ongoing=tasks.filter(row=>row.value.status==='inProgress');
- const upNext=tasks.filter(row=>row.value.status==='open');
+ const upNext=orderedTasks(tasks.filter(row=>row.value.status==='open'));
  const waiting=tasks.filter(row=>row.value.status==='waiting');
  const completed=tasks.filter(row=>row.value.status==='done');
  const group=(label,rows,{collapsed=false,style='',renderRow=taskRow}={})=>{
@@ -254,7 +268,34 @@ function render(data,token){
  };
  const groups=[];
  if(ongoing.length)groups.push(group('In progress',ongoing,{style:'home-in-progress'}));
- if(upNext.length)groups.push(group('Up next',upNext));
+ if(upNext.length){
+  const nextGroup=group('Up next',upNext);
+  const list=nextGroup.querySelector('ul');
+  for(const row of list.children){
+   const actions=row.querySelector('.home-task-menu-panel');
+   const move=(label,sibling,after)=>{
+    const button=make('button',label);button.type='button';
+    button.onclick=()=>{moveNextTask(list,row,row[sibling],after);row.querySelector('.home-task-menu').open=false;row.querySelector('summary').focus();};
+    actions.append(button);
+   };
+   if(upNext.length>1){
+    row.draggable=true;
+    row.ondragstart=event=>{draggedTask=row;event.dataTransfer.setData('text/plain','planner-task');event.dataTransfer.effectAllowed='move';};
+    row.ondragend=()=>{draggedTask=null;};
+    row.ondragover=event=>{if(draggedTask)event.preventDefault();};
+    row.ondrop=event=>{
+     if(!draggedTask)return;
+     event.preventDefault();
+     const bounds=row.getBoundingClientRect();
+     moveNextTask(list,draggedTask,row,event.clientY>bounds.top+bounds.height/2);
+     draggedTask=null;
+    };
+    move('Move up','previousElementSibling',false);
+    move('Move down','nextElementSibling',true);
+   }
+  }
+  groups.push(nextGroup);
+ }
  if(waiting.length)groups.push(group('Waiting',waiting,{collapsed:true}));
  if(data.laterTasks?.length)groups.push(group('Later this week',data.laterTasks,{collapsed:true,
   renderRow:row=>make('li',row.value.title+' · '+shortDate.format(new Date(row.value.plannedFor+'T12:00:00'))) }));
