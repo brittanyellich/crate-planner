@@ -1224,9 +1224,14 @@ async fn bearer(State(broker): State<Arc<Broker>>, mut request: Request, next: N
 fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
     let issuer = &broker.issuer;
     let scope = broker.scope;
+    let grant_types = if broker.upstream.mcp_store().is_some() {
+        &["authorization_code", "refresh_token"][..]
+    } else {
+        &["authorization_code"][..]
+    };
     let mut metadata = json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/authorize"),
         "token_endpoint":format!("{issuer}/oauth/token"),"revocation_endpoint":format!("{issuer}/oauth/revoke"),
-        "response_types_supported":["code"],"grant_types_supported":["authorization_code"],
+        "response_types_supported":["code"],"grant_types_supported":grant_types,
         "code_challenge_methods_supported":["S256"],"scopes_supported":[scope],
         "token_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post"],
         "revocation_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post"]});
@@ -1237,9 +1242,6 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
         let methods = json!(["none", "client_secret_basic", "client_secret_post"]);
         metadata["token_endpoint_auth_methods_supported"] = methods.clone();
         metadata["revocation_endpoint_auth_methods_supported"] = methods;
-    }
-    if broker.upstream.mcp_store().is_some() {
-        metadata["grant_types_supported"] = json!(["authorization_code", "refresh_token"]);
     }
     let resource = json!({"resource":broker.resource.as_str(),"authorization_servers":[issuer],
         "scopes_supported":[scope],"bearer_methods_supported":["header"]});
@@ -1286,7 +1288,7 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
                     "client_id": client_id,
                     "client_name": "Muse for Planner",
                     "redirect_uris": [MUSE_REDIRECT],
-                    "grant_types": ["authorization_code"],
+                    "grant_types": grant_types,
                     "response_types": ["code"],
                     "token_endpoint_auth_method": "none",
                     "scope": scope,

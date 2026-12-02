@@ -116,6 +116,15 @@ async fn start_process(
 
 #[tokio::test]
 async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revoked() {
+    public_connector_renewal(CLAUDE_PUBLIC_CLIENT).await;
+}
+
+#[tokio::test]
+async fn public_muse_connector_renews_after_expiry_and_restart_and_stays_revoked() {
+    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}")).await;
+}
+
+async fn public_connector_renewal(client_id: &str) {
     use axum::extract::Path as AxumPath;
     use axum::http::Method;
     use axum::routing::any;
@@ -235,6 +244,23 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
         json!(["authorization_code", "refresh_token"])
     );
     assert_eq!(metadata["scopes_supported"], json!([scope]));
+    let muse_metadata = response_json(
+        http.get(format!("{first}{MUSE_METADATA}"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        muse_metadata["client_id"],
+        format!("{origin}{MUSE_METADATA}")
+    );
+    assert_eq!(
+        muse_metadata["grant_types"],
+        metadata["grant_types_supported"]
+    );
+    assert_eq!(muse_metadata["redirect_uris"], json!([MUSE_REDIRECT]));
+    assert_eq!(muse_metadata["scope"], scope);
     let browser_metadata = response_json(
         http.get(format!("{first}{}", weekly::BROWSER_METADATA))
             .send()
@@ -250,7 +276,7 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
         &http,
         &first,
         &pds,
-        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (client_id, false, Some(DID)),
         (&resource, scope),
         false,
     )
@@ -261,7 +287,7 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
         &http,
         &first,
         &pds,
-        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (client_id, false, Some(DID)),
         (&resource, scope),
         true,
     )
@@ -330,7 +356,7 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
     let renew = |base: &str, token: &str, target: &str| {
         http.post(format!("{base}/oauth/token")).form(&[
             ("grant_type", "refresh_token"),
-            ("client_id", CLAUDE_PUBLIC_CLIENT),
+            ("client_id", client_id),
             ("refresh_token", token),
             ("resource", target),
         ])
@@ -388,7 +414,7 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
     assert_eq!(pds.0.lock().unwrap().browser_rotations, 1);
     assert_eq!(
         http.post(format!("{second}/oauth/revoke"))
-            .form(&[("client_id", CLAUDE_PUBLIC_CLIENT), ("token", refresh)])
+            .form(&[("client_id", client_id), ("token", refresh)])
             .send()
             .await
             .unwrap()
@@ -415,7 +441,7 @@ async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revok
         &http,
         &third,
         &pds,
-        (CLAUDE_PUBLIC_CLIENT, false, Some(DID)),
+        (client_id, false, Some(DID)),
         (&resource, scope),
         true,
     )
