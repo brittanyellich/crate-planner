@@ -724,7 +724,7 @@ impl<X: XrpcClient + Send + Sync + 'static> ServerHandler for AccountServer<X> {
             }
             result.tools.push(tool(
                 "planner_daily_context",
-                "Read saved day and task records for a local date or an ISO week.",
+                "Read a local date or ISO week. For a date, tasks include unfinished unscheduled and past-dated work, laterTasks lists upcoming dates, and somedayTasks lists deferred work.",
                 &json!({"type":"object","properties":{"period":{"type":"string"}},"required":["period"],"additionalProperties":false}),
                 true,
             ));

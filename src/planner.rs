@@ -540,7 +540,10 @@ pub fn validate_daily_record(
         }
         TASK => {
             let planned = value["plannedFor"].as_str().unwrap_or_default();
-            if planned != "someday" && daily_date(&value["plannedFor"]).is_err() {
+            if !planned.is_empty()
+                && planned != "someday"
+                && daily_date(&value["plannedFor"]).is_err()
+            {
                 period_range("weekly-review", planned)?;
             }
             if value["title"]

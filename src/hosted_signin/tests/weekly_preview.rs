@@ -1655,6 +1655,70 @@ async fn rhythms_rehearsal(chrome: bool, agent_rhythms: bool) {
         )
         .await;
         assert!(daily.to_string().contains("First owner only"), "{daily}");
+        let cases = [
+            ("3jzfcijpj2z31", "Undated task", None, "open", "tasks"),
+            (
+                "3jzfcijpj2z32",
+                "Past task",
+                Some("2027-01-04"),
+                "inProgress",
+                "tasks",
+            ),
+            (
+                "3jzfcijpj2z33",
+                "Future task",
+                Some("2027-02-01"),
+                "open",
+                "laterTasks",
+            ),
+            (
+                "3jzfcijpj2z34",
+                "Someday task",
+                Some("someday"),
+                "open",
+                "somedayTasks",
+            ),
+            ("3jzfcijpj2z35", "Waiting task", None, "waiting", ""),
+        ];
+        for (key, title, planned, status, _) in cases {
+            let mut record =
+                json!({"$type":space_templates::planner::TASK,"title":title,"status":status});
+            if let Some(planned) = planned {
+                record["plannedFor"] = json!(planned);
+            }
+            let saved = mcp(
+                "tools/call",
+                json!({"name":"planner_save_daily_change","arguments":{
+                    "collection":space_templates::planner::TASK,"key":key,"record":record
+                }}),
+            )
+            .await;
+            assert_ne!(saved["result"]["isError"], true, "{saved}");
+        }
+        for (day, future_group) in [("2027-01-05", "laterTasks"), ("2027-02-01", "tasks")] {
+            let daily = mcp(
+                "tools/call",
+                json!({"name":"planner_daily_context","arguments":{"period":day}}),
+            )
+            .await;
+            let daily = &daily["result"]["structuredContent"];
+            for (key, _, _, _, expected) in cases {
+                let expected = if expected == "laterTasks" {
+                    future_group
+                } else {
+                    expected
+                };
+                for group in ["tasks", "laterTasks", "somedayTasks"] {
+                    let rows = daily[group].as_array().unwrap();
+                    assert_eq!(
+                        rows.iter().filter(|row| row["rkey"] == key).count(),
+                        usize::from(group == expected),
+                        "{key} on {day} in {group}"
+                    );
+                }
+            }
+        }
+
         for day in ["2027-01-05", "2027-01-06"] {
             let saved = mcp("tools/call", json!({"name":"planner_calendar_set","arguments":{
                 "date":day,"events":[{

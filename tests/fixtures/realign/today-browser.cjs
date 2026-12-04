@@ -46,6 +46,7 @@ async function run() {
     await page.getByLabel('New task').fill('Carry this task');
     await page.getByRole('button', {name:'Add task'}).click();
     const wrap = page.locator('#open li').filter({hasText:'Carry this task'});
+    await wrap.getByLabel('Triage Carry this task').selectOption('carry');
     await wrap.getByRole('button', {name:'Apply'}).click();
     await wrap.waitFor({state:'hidden'});
     await page.getByLabel('ISO week').fill('2026-W53');

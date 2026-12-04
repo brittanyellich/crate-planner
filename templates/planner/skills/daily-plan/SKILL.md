@@ -3,8 +3,7 @@ name: daily-plan
 description: Plan a local day using Planner tasks and agent-selected calendar events.
 ---
 
-Read `planner_daily_context` for the local date. Begin with carried tasks
-and this week's work. Check in briefly and select about three priorities.
+Read `planner_daily_context` for the local date. Begin with the tasks already in the daily list, including undated and past-dated unfinished work. Leave upcoming tasks on their scheduled dates and Someday tasks deferred. Check in briefly and select about three priorities.
 Warn about a crowded day without capping the number of priorities.
 
 If calendar access is available, choose the relevant calendars and provide

@@ -57,7 +57,7 @@ html{scrollbar-gutter:stable}
 }
 #schedule-heading+.actions{gap:10px;margin:0}
 .task-controls{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%}
-#open li,#earlier-tasks li,#someday-tasks li{margin-block:10px}
+#open li,#upcoming-tasks li,#someday-tasks li{margin-block:10px}
 #someday{box-shadow:none;padding:12px 16px}
 #someday summary{cursor:pointer;font-weight:700}
 .today-heading{display:flex;align-items:end;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin:0 0 16px}
@@ -72,7 +72,7 @@ html{scrollbar-gutter:stable}
 #day-summary div{margin:0;min-width:5rem}
 #day-summary dd{font-weight:600}
 .day-plan .section-heading{margin-bottom:10px}
-#task-form{display:flex;gap:8px;margin-block:12px;align-items:end}
+#task-form{display:flex;flex-wrap:wrap;gap:8px;margin-block:12px;align-items:end}
 #task-form label{flex:1;min-width:0;margin:0}
 #task-form input{width:100%;margin:0}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
@@ -152,9 +152,10 @@ main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;bord
 </section>
 <div class="today-task-column"><section aria-labelledby="tasks-heading">
 <div class="section-heading"><h2 id="tasks-heading">To-dos</h2><span id="task-count"></span></div>
-<form id="task-form"><label><span class="visually-hidden">New task</span><input id="task-title" placeholder="Add a to-do" required maxlength="256"></label><button>Add task</button></form>
+<form id="task-form"><label><span class="visually-hidden">New task</span><input id="task-title" placeholder="Add a to-do" required maxlength="256"></label><label>Schedule (optional)<input type="date" id="task-date"></label><button>Add task</button></form>
 <p id="warning" role="status"></p>
 <ul id="tasks"></ul>
+<details id="upcoming" hidden><summary>Upcoming tasks</summary><ul id="upcoming-tasks"></ul></details>
 </section>
 <section aria-labelledby="routines-heading">
 <h2 id="routines-heading">Routines</h2><ul id="routines"></ul>
@@ -168,7 +169,6 @@ main .secondary-panel,main #meeting-panel{box-shadow:none;padding:14px 18px;bord
 </form>
 <h3>Done</h3><ul id="done"></ul>
 <h3>Still open</h3><ul id="open"></ul>
-<div id="earlier" hidden><h3>Unfinished from earlier days</h3><ul id="earlier-tasks"></ul></div>
 <details id="someday"><summary>Someday</summary><ul id="someday-tasks"></ul></details>
 </details>
 <details class="secondary-panel"><summary>Weekly review evidence</summary>
@@ -364,14 +364,14 @@ async function load(preserveDay=false){
   }
  }
  render();
- const earlier=context.earlierTasks||[];
- $('earlier').hidden=!earlier.length;
- $('earlier-tasks').replaceChildren(...earlier.map(row=>{
-  const task=row.value, li=item(task.title+' · '+task.plannedFor+' ');
-  li.append(button('Carry to this day',()=>updateTask(row,{
-   ...task,plannedFor:selected(),carryCount:(task.carryCount||0)+1,
-   triageHistory:[...(task.triageHistory||[]),{date:selected(),action:'carry',from:task.plannedFor,to:selected()}]
-  })),button('Delete to-do',()=>removeTask(row)));
+ const upcoming=context.laterTasks||[];
+ $('upcoming').hidden=!upcoming.length;
+ $('upcoming-tasks').replaceChildren(...upcoming.map(({value:task})=>{
+  const li=item('');
+  const link=document.createElement('a');
+  link.href='/today?date='+task.plannedFor;
+  link.textContent=task.title+' · '+task.plannedFor;
+  li.append(link);
   return li;
  }));
  const someday=context.somedayTasks||[];
@@ -484,13 +484,28 @@ function render(){
    menu.open=false;
    openPlannerNotes({title:task.title,record:task,save:record=>run(()=>updateTask(row,record),{reportError:false})});
   });
-  panel.append(notes,priority,buttons,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
+  const scheduleForm=document.createElement('form');
+  const scheduledDate=document.createElement('input');
+  scheduledDate.type='date';scheduledDate.required=true;
+  scheduledDate.setAttribute('aria-label','Schedule date for '+task.title);
+  if(/^\d{4}-\d{2}-\d{2}$/.test(task.plannedFor))scheduledDate.value=task.plannedFor;
+  const scheduleButton=document.createElement('button');
+  scheduleButton.textContent='Schedule';
+  scheduleForm.append(scheduledDate,scheduleButton);
+  scheduleForm.onsubmit=event=>{
+   event.preventDefault();
+   const plannedFor=scheduledDate.value;
+   if(plannedFor===task.plannedFor)return;
+   update({...task,plannedFor,triageHistory:[...(task.triageHistory||[]),
+    {date:selected(),action:'date',from:task.plannedFor??'',to:plannedFor}]});
+  };
+  panel.append(notes,priority,buttons,scheduleForm,button('Add focus block',async()=>{setScheduleForm('block');$('block-task').value=row.rkey;menu.open=false;}),remove);
   li.append(steps);
   $('tasks').append(li);
   const triage=item(task.title);
   const choice=document.createElement('select');
   choice.setAttribute('aria-label','Triage '+task.title);
-  for(const[value,label]of [['carry','Carry to tomorrow'],['date','Schedule'],['someday','Someday'],['dropped','Drop'],['waiting','Waiting']]){
+  for(const[value,label]of [['keep','Keep on to-do list'],['carry','Carry to tomorrow'],['date','Schedule'],['someday','Someday'],['dropped','Drop'],['waiting','Waiting']]){
    choice.add(new Option(label,value));
   }
   const date=document.createElement('input');date.type='date';date.hidden=true;
@@ -499,13 +514,14 @@ function render(){
   const controls=document.createElement('div');controls.className='task-controls';
   controls.append(choice,date,button('Apply',()=>{
    const record={...task};
+   if(choice.value==='keep')return;
    switch(choice.value){
     case 'carry':record.plannedFor=tomorrow();record.carryCount=(task.carryCount||0)+1;break;
     case 'date':if(!date.value)throw new Error('Choose a scheduled date.');record.plannedFor=date.value;break;
     case 'someday':record.plannedFor='someday';break;
     default:record.status=choice.value;
    }
-   const entry={date:selected(),action:choice.value,from:task.plannedFor};
+   const entry={date:selected(),action:choice.value,from:task.plannedFor??''};
    if(record.plannedFor!==task.plannedFor)entry.to=record.plannedFor;
    record.triageHistory=[...(task.triageHistory||[]),entry];
    return updateTask(row,record);
@@ -583,7 +599,11 @@ for(const [kind,trigger,field] of [['event','add-event','scheduleItems'],['block
 $('task-form').addEventListener('submit',event=>{
  event.preventDefault();run(async()=>{
   const key=plannerTaskKey();
-  await save({collection:TASK,key,previous:null,record:{$type:TASK,title:$('task-title').value.trim(),plannedFor:selected(),status:'open'}});
+  const plannedFor=$('task-date').value;
+  const record={$type:TASK,title:$('task-title').value.trim(),status:'open'};
+  if(plannedFor)record.plannedFor=plannedFor;
+  await save({collection:TASK,key,previous:null,record});
+  $('task-date').value='';
   $('task-title').value='';
  });
 });

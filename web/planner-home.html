@@ -215,7 +215,7 @@ function render(data,token){
  $('home-task-form').onsubmit=async event=>{
   event.preventDefault();
   const title=$('home-task-title').value.trim();
-  if(title&&await writeHomeTask(token,plannerTaskKey(),null,{$type:'social.crate.planner.task',title,plannedFor:dateString(today),status:'open'})){
+  if(title&&await writeHomeTask(token,plannerTaskKey(),null,{$type:'social.crate.planner.task',title,status:'open'})){
    $('home-task-form').reset();$('home-task-title').focus();
   }
  };
@@ -308,8 +308,14 @@ function render(data,token){
   groups.push(nextGroup);
  }
  if(waiting.length)groups.push(group('Waiting',waiting,{collapsed:true}));
- if(data.laterTasks?.length)groups.push(group('Later this week',data.laterTasks,{collapsed:true,
-  renderRow:row=>make('li',row.value.title+' · '+shortDate.format(new Date(row.value.plannedFor+'T12:00:00'))) }));
+ if(data.laterTasks?.length)groups.push(group('Upcoming',data.laterTasks,{collapsed:true,
+  renderRow:({value:task})=>{
+   const li=make('li');
+   const link=make('a',task.title+' · '+shortDate.format(new Date(task.plannedFor+'T12:00:00')));
+   link.href='/today?date='+task.plannedFor;
+   li.append(link);
+   return li;
+  }}));
  groups.push(group('Done today',completed,{collapsed:true}));
  if(!tasks.length)groups.unshift(make('p','No tasks planned for today.'));
  $('tasks').replaceChildren(...groups);
