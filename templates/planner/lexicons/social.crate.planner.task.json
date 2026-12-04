@@ -9,8 +9,7 @@
         "type": "object",
         "required": [
           "title",
-          "status",
-          "plannedFor"
+          "status"
         ],
         "properties": {
           "title": {
@@ -30,6 +29,7 @@
           },
           "plannedFor": {
             "type": "string",
+            "description": "A local date, ISO week, or someday. Omit for an unscheduled task.",
             "maxLength": 10
           },
           "goal": {

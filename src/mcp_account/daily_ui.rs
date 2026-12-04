@@ -150,7 +150,7 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
         planner::period_range("weekly-review", week)
             .and_then(|_| planner::period_range("weekly-review", closed))
             .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
-        let Json(mut today) = self.daily_context(day, true).await?;
+        let Json(mut today) = self.daily_context(day).await?;
         let space = self
             .personal("planner")
             .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
@@ -212,10 +212,10 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
     }
 
     pub(crate) async fn load_daily_context(&self, period: &str) -> ResultJson {
-        self.daily_context(period, false).await
+        self.daily_context(period).await
     }
 
-    async fn daily_context(&self, period: &str, include_later_tasks: bool) -> ResultJson {
+    async fn daily_context(&self, period: &str) -> ResultJson {
         use chrono::{Datelike, NaiveDate};
         self.require_record_access()
             .await
@@ -278,22 +278,6 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
         } else {
             Default::default()
         };
-        let earlier_tasks: Vec<_> = if from == to {
-            tasks
-                .iter()
-                .filter(|row| {
-                    let task = &row["value"];
-                    matches!(task["status"].as_str(), Some("open" | "inProgress"))
-                        && task["plannedFor"]
-                            .as_str()
-                            .and_then(date)
-                            .is_some_and(|day| day < from)
-                })
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
         let someday_tasks: Vec<_> = if from == to {
             tasks
                 .iter()
@@ -307,9 +291,7 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
         } else {
             Vec::new()
         };
-        let later_tasks = include_later_tasks.then(|| {
-            let week_end =
-                from + chrono::Days::new(u64::from(6 - from.weekday().num_days_from_monday()));
+        let later_tasks = (from == to).then(|| {
             let mut later: Vec<_> = tasks
                 .iter()
                 .filter(|row| {
@@ -318,7 +300,7 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
                         && task["plannedFor"]
                             .as_str()
                             .and_then(date)
-                            .is_some_and(|day| day > from && day <= week_end)
+                            .is_some_and(|day| day > from)
                 })
                 .collect();
             later.sort_by(|a, b| {
@@ -336,9 +318,12 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
                     .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
                     .is_some_and(|timestamp| (from..=to).contains(&timestamp.date_naive()));
             }
-            task["plannedFor"]
-                .as_str()
-                .is_some_and(|planned| planned == week || in_range(planned))
+            let planned = task["plannedFor"].as_str().unwrap_or_default();
+            planned == week
+                || in_range(planned)
+                || (from == to
+                    && matches!(task["status"].as_str(), Some("open" | "inProgress"))
+                    && (planned.is_empty() || date(planned).is_some_and(|day| day < from)))
         });
         let meetings = if from == to {
             self.export_collection(
@@ -396,7 +381,7 @@ impl<X: XrpcClient + Sync + 'static> AccountServer<X> {
                 events.extend(day_events);
             }
         }
-        let mut result = json!({"period":period,"days":days,"tasks":tasks,"earlierTasks":earlier_tasks,"somedayTasks":someday_tasks,"meetingNotes":meetings,"meetingActions":meeting_actions,"calendarEvents":events,"routines":routines,"routineLogs":routine_logs,"triageEvidence":prior_triage});
+        let mut result = json!({"period":period,"days":days,"tasks":tasks,"earlierTasks":[],"somedayTasks":someday_tasks,"meetingNotes":meetings,"meetingActions":meeting_actions,"calendarEvents":events,"routines":routines,"routineLogs":routine_logs,"triageEvidence":prior_triage});
         if let Some(later) = later_tasks {
             result["laterTasks"] = later;
         }
