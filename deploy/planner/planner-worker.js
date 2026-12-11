@@ -9,13 +9,14 @@ const idle = 10 * 60 * 1000;
 const publicPaths = new Set([
   "/", "/weekly", "/weekly/sign-in", "/weekly/sign-out", "/weekly/setup",
   "/weekly/manifest.webmanifest", "/mcp", "/healthz",
+  "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/og-image.png",
   "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
   "/.well-known/muse-client.json",
   "/oauth/atproto/client-metadata.json", "/oauth/atproto/weekly-setup-metadata.json", "/oauth/atproto/weekly-browser-metadata.json",
   "/oauth/atproto/callback", "/oauth/authorize", "/oauth/consent", "/oauth/token", "/oauth/revoke",
 ]);
 const assets = new Set([
-  "weekly.css", "weekly.js", "logo.svg", "icon-192.png", "icon-512.png",
+  "weekly.css", "weekly.js", "logo.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
   "fraunces.woff2", "plus-jakarta-sans.woff2",
 ]);
 
