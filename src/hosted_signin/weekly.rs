@@ -525,7 +525,7 @@ fn titled_page(status: StatusCode, title: &str, content: String) -> Response {
     no_store((status, [
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#4B4FD1"><title>{title}</title><link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
+    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#4B4FD1"><title>{title}</title><link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="description" content="Plan your year, your week and your day in a private notebook with your agent."><meta property="og:site_name" content="Crate Planner"><meta property="og:title" content="Crate Planner"><meta property="og:description" content="Plan your year, your week and your day."><meta property="og:image" content="https://planner.crate.social/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Crate Planner: Plan your year, your week and your day."><meta name="twitter:card" content="summary_large_image"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
 }
 
 fn form_page(status: StatusCode, content: String) -> Response {
@@ -1163,6 +1163,15 @@ pub(super) fn browser_router(broker: Arc<Broker>) -> Router {
                 asset(
                     "image/svg+xml",
                     include_bytes!("../../web/brand/favicon.svg"),
+                )
+            }),
+        )
+        .route(
+            "/og-image.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../web/brand/og-image.png"),
                 )
             }),
         )
