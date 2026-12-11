@@ -124,7 +124,7 @@ impl BrowserGrant {
             parts,
             Body::from(page.replacen("<html lang=\"en\">", &root, 1).replacen(
                 "</head>",
-                r#"<link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="apple-touch-icon" href="/weekly/assets/icon-192.png"></head>"#,
+                r##"<link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta name="theme-color" content="#4B4FD1"></head>"##,
                 1,
             ).replacen(
                 ">Demo account</strong>",

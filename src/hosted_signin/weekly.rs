@@ -525,7 +525,7 @@ fn titled_page(status: StatusCode, title: &str, content: String) -> Response {
     no_store((status, [
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#F4F5FB"><title>{title}</title><link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/weekly/assets/logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/weekly/assets/icon-192.png"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
+    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#4B4FD1"><title>{title}</title><link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
 }
 
 fn form_page(status: StatusCode, content: String) -> Response {
@@ -541,7 +541,7 @@ fn same_origin_referrer(mut response: Response) -> Response {
     response
 }
 
-const LOGO: &str = r#"<img src="/weekly/assets/logo.svg" alt="" width="100" height="108">"#;
+const LOGO: &str = r#"<img src="/weekly/assets/logo.svg" alt="" width="100" height="100">"#;
 
 fn header(actions: &str) -> String {
     format!(
@@ -1138,6 +1138,42 @@ pub(super) fn browser_router(broker: Arc<Broker>) -> Router {
         .route(
             "/weekly/assets/icon-192.png",
             get(|| async { asset("image/png", include_bytes!("../../web/weekly/icon-192.png")) }),
+        )
+        .route(
+            "/weekly/assets/icon-maskable-512.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../web/brand/icon-maskable-512.png"),
+                )
+            }),
+        )
+        .route(
+            "/favicon.ico",
+            get(|| async {
+                asset(
+                    "image/x-icon",
+                    include_bytes!("../../web/brand/favicon.ico"),
+                )
+            }),
+        )
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                asset(
+                    "image/svg+xml",
+                    include_bytes!("../../web/brand/favicon.svg"),
+                )
+            }),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../web/brand/apple-touch-icon.png"),
+                )
+            }),
         )
         .route(
             "/weekly/assets/icon-512.png",
