@@ -1141,19 +1141,39 @@ pub(super) fn browser_router(broker: Arc<Broker>) -> Router {
         )
         .route(
             "/weekly/assets/icon-maskable-512.png",
-            get(|| async { asset("image/png", include_bytes!("../../web/brand/icon-maskable-512.png")) }),
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../web/brand/icon-maskable-512.png"),
+                )
+            }),
         )
         .route(
             "/favicon.ico",
-            get(|| async { asset("image/x-icon", include_bytes!("../../web/brand/favicon.ico")) }),
+            get(|| async {
+                asset(
+                    "image/x-icon",
+                    include_bytes!("../../web/brand/favicon.ico"),
+                )
+            }),
         )
         .route(
             "/favicon.svg",
-            get(|| async { asset("image/svg+xml", include_bytes!("../../web/brand/favicon.svg")) }),
+            get(|| async {
+                asset(
+                    "image/svg+xml",
+                    include_bytes!("../../web/brand/favicon.svg"),
+                )
+            }),
         )
         .route(
             "/apple-touch-icon.png",
-            get(|| async { asset("image/png", include_bytes!("../../web/brand/apple-touch-icon.png")) }),
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../web/brand/apple-touch-icon.png"),
+                )
+            }),
         )
         .route(
             "/weekly/assets/icon-512.png",
