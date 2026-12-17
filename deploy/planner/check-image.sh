@@ -44,6 +44,11 @@ curl -fsS "$origin/weekly/manifest.webmanifest" |
     jq -e '.id == "/weekly" and .start_url == "/planner" and .scope == "/"' >/dev/null
 curl -fsS "$origin/.well-known/oauth-protected-resource/mcp" |
     jq -e '.resource == "https://planner.crate.social/mcp" and .scopes_supported == ["planner:rhythms"]' >/dev/null
+curl -fsS "$origin/.well-known/oauth-protected-resource" > "$stage/prm-root.json"
+curl -fsS "$origin/.well-known/oauth-protected-resource/mcp" > "$stage/prm-path.json"
+cmp "$stage/prm-root.json" "$stage/prm-path.json"
+curl -fsS "$origin/llms.txt" | grep -F 'https://planner.crate.social/mcp' >/dev/null
+curl -fsSL "$origin/" | grep -F 'For agents' >/dev/null
 for icon in logo.svg icon-192.png icon-512.png; do
     curl -fsS "$origin/weekly/assets/$icon" -o "$stage/$icon"
     cmp "$stage/web/weekly/$icon" "$stage/$icon"

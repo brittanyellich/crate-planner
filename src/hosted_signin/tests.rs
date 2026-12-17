@@ -374,12 +374,31 @@ async fn authorize_selected_grant(
     (resource, scope): (&str, &str),
     renewable: bool,
 ) -> Value {
-    let verifier = nonce();
     let redirect = if client.ends_with(MUSE_METADATA) {
         MUSE_REDIRECT
     } else {
         CLAUDE_REDIRECT
     };
+    authorize_to(
+        http,
+        base,
+        pds,
+        (client, cancel, account, redirect),
+        (resource, scope),
+        renewable,
+    )
+    .await
+}
+
+async fn authorize_to(
+    http: &reqwest::Client,
+    base: &str,
+    pds: &SyntheticPds,
+    (client, cancel, account, redirect): (&str, bool, Option<&str>, &str),
+    (resource, scope): (&str, &str),
+    renewable: bool,
+) -> Value {
+    let verifier = nonce();
     let params = [
         ("response_type", "code"),
         ("client_id", client),
@@ -486,6 +505,17 @@ async fn authorize_selected_grant(
         return Value::Null;
     }
     let status = answer.status();
+    if client.starts_with("dcr1.") {
+        let origin = Url::parse(redirect).unwrap().origin().ascii_serialization();
+        let policy = answer.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(
+            policy
+                .split(';')
+                .any(|directive| directive.trim() == format!("form-action 'self' {origin}"))
+        );
+    }
     let html = answer.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{html}");
     if let Some(account) = account {
@@ -505,7 +535,11 @@ async fn authorize_selected_grant(
         .split_once('"')
         .unwrap()
         .0;
-    if renewable {
+    if client.starts_with("dcr1.") {
+        assert!(html.contains("Unverified app"));
+        assert!(html.contains("up to 90 days"));
+        assert!(!html.contains("name=\"stay_connected\""));
+    } else if renewable {
         assert!(html.contains("Keep this connector signed in"));
     }
     let approve = |csrf| {
@@ -553,7 +587,7 @@ async fn authorize_selected_grant(
             ("resource", resource),
             ("code_verifier", verifier),
         ];
-        if app == CLAUDE_PUBLIC_CLIENT || app.ends_with(MUSE_METADATA) {
+        if app == CLAUDE_PUBLIC_CLIENT || app.ends_with(MUSE_METADATA) || app.starts_with("dcr1.") {
             fields.push(("client_id", app));
             request.form(&fields)
         } else {
@@ -597,7 +631,10 @@ async fn authorize_selected_grant(
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let grant: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(grant["scope"], scope);
-    assert_eq!(grant.get("refresh_token").is_some(), renewable);
+    assert_eq!(
+        grant.get("refresh_token").is_some(),
+        renewable || client.starts_with("dcr1.")
+    );
     assert_eq!(
         exchange(client, resource, &verifier)
             .send()

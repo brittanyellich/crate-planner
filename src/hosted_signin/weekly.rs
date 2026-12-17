@@ -37,7 +37,7 @@ pub(super) fn validate_release_key(key: &str) -> Result<(), String> {
     }
 }
 const COOKIE: &str = "__Host-planner-weekly";
-const READ: &str = "list_weekly_reflections";
+pub(super) const READ: &str = "list_weekly_reflections";
 const CREATE: &str = "save_weekly_reflection";
 const DEADLINE: Duration = Duration::from_secs(15);
 
@@ -311,7 +311,7 @@ impl WeeklyGrant {
 }
 
 #[derive(Clone)]
-struct WeeklyTools;
+struct WeeklyTools(String);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -322,7 +322,7 @@ struct Week {
 impl ServerHandler for WeeklyTools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Read or save weekly reflections in the private Planner Space selected during sign-in. A week uses ISO format such as 2027-W02. If a save is uncertain, retry with the same answers.")
+            .with_instructions(self.0.clone())
     }
 
     async fn list_tools(
@@ -404,7 +404,7 @@ impl ServerHandler for WeeklyTools {
     }
 }
 
-pub(super) fn mcp_router(resource: &Url) -> Router {
+pub(super) fn mcp_router(resource: &Url, instructions: String) -> Router {
     let host = resource[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts([host])
@@ -414,7 +414,7 @@ pub(super) fn mcp_router(resource: &Url) -> Router {
     Router::new().route_service(
         MCP_PATH,
         StreamableHttpService::new(
-            || Ok(WeeklyTools),
+            move || Ok(WeeklyTools(instructions.clone())),
             Arc::new(NeverSessionManager::default()),
             config,
         ),
@@ -570,7 +570,7 @@ pub(super) fn consent_page(
 ) -> Response {
     let header = header("");
     let stay_connected = if renewable {
-        r#"<label><input type="checkbox" name="stay_connected" value="yes"> Keep this connector signed in for up to 30 days. You can disconnect it at any time.</label>"#
+        r#"<label><input type="checkbox" name="stay_connected" value="yes"> Keep this connector signed in for 30 days between refreshes, up to 90 days from sign-in. You can disconnect it at any time.</label>"#
     } else {
         ""
     };
@@ -605,12 +605,13 @@ pub(super) fn signed_out(
     } else {
         String::new()
     };
+    let agent_discovery = super::agent_discovery::Discovery::new(broker).homepage();
     let mut response = same_origin_referrer(titled_page(
         StatusCode::OK,
         "Planner",
         format!(
             r#"
-<header><div class="bar landing-bar"><a class="brand" href="/">{LOGO}Planner</a><a href="https://crate.social/">Explore apps on crate.social</a></div></header>
+<header><div class="bar landing-bar"><a class="brand" href="/">{LOGO}Planner</a><a href="https://agentapps.at/apps/">Explore agent apps</a></div></header>
 <main class="landing">
   <section class="landing-hero" aria-labelledby="landing-title">
     <div class="landing-intro">
@@ -638,6 +639,7 @@ pub(super) fn signed_out(
       <li><a href="https://learn.chatgpt.com/docs/dots">ChatGPT dots</a><span class="muted">Connection under investigation</span></li>
     </ul>
   </section>
+  {agent_discovery}
   <footer class="landing-footer"><p>This app uses AT Protocol for your data. <a href="https://crate.social/">Learn what AT Protocol is and why it’s useful for your agent.</a></p>
     <nav aria-label="Footer" class="app-links"><a href="https://brittanyellich.com/">Brittany Ellich</a>
 <a href="https://agentapps.at/">Agent Apps</a>

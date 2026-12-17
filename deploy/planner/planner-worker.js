@@ -10,10 +10,10 @@ const publicPaths = new Set([
   "/", "/weekly", "/weekly/sign-in", "/weekly/sign-out", "/weekly/setup",
   "/weekly/manifest.webmanifest", "/mcp", "/healthz",
   "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/og-image.png",
-  "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
+  "/llms.txt", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
   "/.well-known/muse-client.json",
   "/oauth/atproto/client-metadata.json", "/oauth/atproto/weekly-setup-metadata.json", "/oauth/atproto/weekly-browser-metadata.json",
-  "/oauth/atproto/callback", "/oauth/authorize", "/oauth/consent", "/oauth/token", "/oauth/revoke",
+  "/oauth/atproto/callback", "/oauth/authorize", "/oauth/consent", "/oauth/token", "/oauth/revoke", "/oauth/register",
 ]);
 const assets = new Set([
   "weekly.css", "weekly.js", "logo.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
@@ -140,7 +140,11 @@ export default {
         !(url.pathname.startsWith("/weekly/assets/") && assets.has(url.pathname.slice(15))))) {
       return new Response("Not found", { status: 404 });
     }
-    const response = await env.PLANNER.getByName(containerName).fetch(request);
+    const forwarded = new Request(request);
+    const address = request.headers.get("cf-connecting-ip");
+    forwarded.headers.delete("cf-connecting-ip");
+    if (address && address.length <= 64) forwarded.headers.set("cf-connecting-ip", address);
+    const response = await env.PLANNER.getByName(containerName).fetch(forwarded);
     if (url.pathname === "/healthz" && response.status === 204) {
       const headers = new Headers(response.headers);
       headers.set("X-Planner-Revision", releaseRevision);

@@ -91,3 +91,13 @@ dialog form{margin-top:16px}
 @media(max-width:760px){.hero>div:last-child,.hero .week{width:100%}.hero .week{box-sizing:border-box}}
 
 .landing-footer .app-links{display:flex;flex-wrap:wrap;gap:0.65rem 1.1rem;font-size:0.875rem;line-height:1.6;justify-content:flex-start;margin-top:1rem}
+
+.for-agents dl { display: grid; grid-template-columns: minmax(7rem, auto) minmax(0, 1fr); gap: .5rem 1rem; }
+.for-agents dt { font-weight: 700; }
+.for-agents dd { margin: 0; overflow-wrap: anywhere; }
+.for-agents .for-agents-rules { display: block; list-style: disc; padding-inline-start: 1.4rem; }
+.for-agents .for-agents-rules li { display: list-item; margin-block: .35rem; }
+@media (max-width: 520px) {
+  .for-agents dl { grid-template-columns: minmax(0, 1fr); }
+  .for-agents dd { margin-block-end: .4rem; }
+}
