@@ -131,7 +131,7 @@ export class PlannerContainer extends DurableObject {
   }
 }
 
-export default {
+const routes = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const enabledWorkspace = env.SPACE_MCP_WEEKLY_RELEASE_ENABLE_RHYTHMS === "true"
@@ -152,5 +152,18 @@ export default {
       return new Response(null, { status: 204, headers });
     }
     return response;
+  },
+};
+
+export default {
+  async fetch(request, env) {
+    const response = await routes.fetch(request, env);
+    const secured = new Response(response.body, response);
+    secured.headers.set("Strict-Transport-Security", "max-age=31536000");
+    secured.headers.set("X-Content-Type-Options", "nosniff");
+    if (!secured.headers.has("Referrer-Policy")) {
+      secured.headers.set("Referrer-Policy", "no-referrer");
+    }
+    return secured;
   },
 };
