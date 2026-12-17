@@ -84,11 +84,12 @@ fn grant(context: &RequestContext<RoleServer>) -> Result<&AgentGrant, McpError> 
 }
 
 #[derive(Clone)]
-struct RhythmTools;
+struct RhythmTools(String);
 
 impl ServerHandler for RhythmTools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(self.0.clone())
     }
 
     async fn list_tools(
@@ -116,7 +117,7 @@ impl ServerHandler for RhythmTools {
     }
 }
 
-pub(super) fn router(resource: &Url) -> Router {
+pub(super) fn router(resource: &Url, instructions: String) -> Router {
     let host = resource[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts([host])
@@ -126,7 +127,7 @@ pub(super) fn router(resource: &Url) -> Router {
     Router::new().route_service(
         MCP_PATH,
         StreamableHttpService::new(
-            || Ok(RhythmTools),
+            move || Ok(RhythmTools(instructions.clone())),
             Arc::new(NeverSessionManager::default()),
             config,
         ),

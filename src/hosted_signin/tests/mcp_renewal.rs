@@ -7,7 +7,7 @@ const CLIENT: &str = "connector-a";
 
 use super::weekly_preview::{ProcessIssuer, process_issuer_router};
 
-const ORIGIN: &str = "https://planner-workspace-fixture.example";
+const ORIGIN: &str = "https://planner.crate.social";
 
 fn package() -> TemplatePackage {
     TemplatePackage::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/planner")).unwrap()
@@ -19,6 +19,9 @@ async fn durable_mcp_app_process() {
         return;
     };
     let setting = |name| env::var(name).unwrap();
+    if let Ok(skew) = env::var("PLANNER_DCR_FIXTURE_SKEW") {
+        dcr::TEST_CLOCK_SKEW.with(|clock| clock.set(skew.parse().unwrap()));
+    }
     let storage = Url::parse(&setting("PLANNER_MCP_FIXTURE_STORE")).unwrap();
     let key = setting("PLANNER_MCP_FIXTURE_KEY");
     let upstream = pds::PdsLogin::new(ORIGIN, DID, PDS, &setting("PLANNER_MCP_FIXTURE_SIGNING"))
@@ -83,6 +86,7 @@ async fn start_process(
     issuer: &str,
     key: &Path,
     signing: &Path,
+    skew: i64,
 ) -> (String, FixtureProcess) {
     let directory = tempfile::tempdir().unwrap();
     let address = directory.path().join("ready");
@@ -95,6 +99,7 @@ async fn start_process(
             .env("PLANNER_MCP_FIXTURE_ISSUER", issuer)
             .env("PLANNER_MCP_FIXTURE_KEY", key)
             .env("PLANNER_MCP_FIXTURE_SIGNING", signing)
+            .env("PLANNER_DCR_FIXTURE_SKEW", skew.to_string())
             .spawn()
             .unwrap(),
     );
@@ -119,20 +124,42 @@ async fn start_process(
 
 #[tokio::test]
 async fn public_claude_connector_renews_after_expiry_and_restart_and_stays_revoked() {
-    public_connector_renewal(CLAUDE_PUBLIC_CLIENT, false).await;
+    public_connector_renewal(CLAUDE_PUBLIC_CLIENT, false, None).await;
 }
 
 #[tokio::test]
 async fn public_muse_connector_renews_after_expiry_and_restart_and_stays_revoked() {
-    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), false).await;
+    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), false, None).await;
 }
 
 #[tokio::test]
 async fn workspace_reopens_after_upstream_expiry_and_restart_and_signs_out() {
-    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), true).await;
+    public_connector_renewal(&format!("{ORIGIN}{MUSE_METADATA}"), true, None).await;
 }
 
-async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
+#[tokio::test]
+async fn registered_connectors_renew_after_restart_and_stay_revoked() {
+    for (registered, callback) in [
+        (MUSE_REDIRECT, MUSE_REDIRECT),
+        (CLAUDE_REDIRECT, CLAUDE_REDIRECT),
+        (
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+        ),
+        (
+            "http://127.0.0.1:1234/callback",
+            "http://127.0.0.1:61000/callback",
+        ),
+    ] {
+        public_connector_renewal("", false, Some((registered, callback))).await;
+    }
+}
+
+async fn public_connector_renewal(
+    client_id: &str,
+    exercise_workspace: bool,
+    dcr_redirects: Option<(&str, &str)>,
+) {
     use axum::extract::Path as AxumPath;
     use axum::http::Method;
     use axum::routing::any;
@@ -158,6 +185,12 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
                 None => StatusCode::NOT_FOUND.into_response(),
             };
         }
+        let marker = || {
+            let id = headers.get("x-dcr-marker-id")?.to_str().unwrap().to_owned();
+            let data = headers.get("x-dcr-marker").unwrap().to_str().unwrap();
+            let data = URL_SAFE_NO_PAD.decode(data).unwrap();
+            Some((id, (nonce(), Bytes::from(data))))
+        };
         match (
             records.get(&id),
             headers.get(header::IF_MATCH),
@@ -165,6 +198,7 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
         ) {
             (None, None, Some(star)) if star == "*" && method == Method::PUT => {
                 records.insert(id, (nonce(), body));
+                records.extend(marker());
                 StatusCode::CREATED.into_response()
             }
             (Some((version, _)), Some(found), None) if found == version.as_str() => {
@@ -200,6 +234,7 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
     let (storage_url, storage_task) = serve(
         Router::new()
             .route("/v1/grant/{id}", any(storage_request))
+            .route("/v1/dcr-client/{id}", any(storage_request))
             .with_state(storage.clone()),
     )
     .await;
@@ -234,12 +269,17 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
         );
     }
     let (issuer, issuer_task) = serve(process_issuer_router(pds.clone())).await;
-    let restart = || start_process(&storage_url, &issuer, key.path(), signing.path());
+    let restart = |skew| start_process(&storage_url, &issuer, key.path(), signing.path(), skew);
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let (first, first_task) = restart().await;
+    let skew = if dcr_redirects.is_some() {
+        -(dcr::UNUSED_WINDOW as i64) - 60
+    } else {
+        0
+    };
+    let (first, first_task) = restart(skew).await;
     let metadata = response_json(
         http.get(format!("{first}/.well-known/oauth-authorization-server"))
             .send()
@@ -280,24 +320,127 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
         browser_metadata["grant_types"],
         json!(["authorization_code"])
     );
-    let unrenewed = authorize_selected_grant(
-        &http,
-        &first,
-        &pds,
-        (client_id, false, Some(DID)),
-        (&resource, scope),
-        false,
+    assert_eq!(
+        metadata["registration_endpoint"],
+        format!("{origin}/oauth/register")
+    );
+    let root = response_json(
+        http.get(format!("{first}{}", agent_discovery::ROOT_METADATA))
+            .send()
+            .await
+            .unwrap(),
     )
     .await;
-    assert!(unrenewed.get("refresh_token").is_none());
-    assert!(storage.records.lock().unwrap().is_empty());
-    let issued = authorize_selected_grant(
+    let path = response_json(
+        http.get(format!("{first}{METADATA_PATH}"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(root, path);
+    assert_eq!(root["resource"], resource);
+    let unauthorized = http
+        .get(format!("{first}/mcp?codemode=false"))
+        .header(header::HOST, "planner.crate.social")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        unauthorized.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains(&format!("{origin}{METADATA_PATH}"))
+    );
+    let body: Value = serde_json::from_slice(&unauthorized.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        body["resource_metadata"],
+        format!("{origin}{METADATA_PATH}")
+    );
+    let llms = http
+        .get(format!("{first}/llms.txt"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(llms.contains(&resource));
+    assert!(llms.contains("planner_daily_context"));
+
+    let registration;
+    let mut unused_registration = None;
+    let (client_id, callback) = if let Some((registered, callback)) = dcr_redirects {
+        let register = |data: Value| {
+            http.post(format!("{first}/oauth/register"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(data.to_string())
+        };
+        for bad in [
+            json!({"redirect_uris":["https://localhost/callback"]}),
+            json!({"redirect_uris":[registered],"grant_types":[]}),
+            json!({"redirect_uris":[registered],"response_types":[]}),
+            json!({"redirect_uris":[registered],"token_endpoint_auth_method":"client_secret_basic"}),
+        ] {
+            assert_eq!(
+                register(bad).send().await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for _ in 0..10 {
+            let malformed = register(json!({"redirect_uris":[]})).send().await.unwrap();
+            assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        }
+        let unused = response_json(
+            register(json!({"redirect_uris":[registered]}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        unused_registration = Some(unused["client_id"].as_str().unwrap().to_owned());
+        let result =
+            register(json!({"redirect_uris":[registered],"client_name":"Open test connector"}))
+                .send()
+                .await
+                .unwrap();
+        assert_eq!(result.status(), StatusCode::CREATED);
+        assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+        registration = response_json(result).await;
+        assert_eq!(registration["redirect_uris"], json!([registered]));
+        assert_eq!(registration["token_endpoint_auth_method"], "none");
+        let client_id = registration["client_id"].as_str().unwrap();
+        assert!(client_id.starts_with("dcr1."));
+        (client_id, callback)
+    } else {
+        let unrenewed = authorize_selected_grant(
+            &http,
+            &first,
+            &pds,
+            (client_id, false, Some(DID)),
+            (&resource, scope),
+            false,
+        )
+        .await;
+        assert!(unrenewed.get("refresh_token").is_none());
+        assert!(storage.records.lock().unwrap().is_empty());
+        let callback = if client_id.ends_with(MUSE_METADATA) {
+            MUSE_REDIRECT
+        } else {
+            CLAUDE_REDIRECT
+        };
+        (client_id, callback)
+    };
+    let issued = authorize_to(
         &http,
         &first,
         &pds,
-        (client_id, false, Some(DID)),
+        (client_id, false, Some(DID), callback),
         (&resource, scope),
-        true,
+        dcr_redirects.is_none(),
     )
     .await;
     let access = issued["access_token"].as_str().unwrap();
@@ -306,13 +449,29 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
 
     let mcp = |base: &str, token: &str, body: Value| {
         http.post(format!("{base}/mcp"))
-            .header(header::HOST, "planner-workspace-fixture.example")
+            .header(header::HOST, "planner.crate.social")
             .header(header::ACCEPT, "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-06-18")
             .bearer_auth(token)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
     };
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
+    }});
+    let initialized = response_json(mcp(&first, access, init).send().await.unwrap()).await;
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(&resource));
+    assert!(instructions.contains("planner_daily_context"));
+    let unknown_query = http
+        .post(format!("{first}/mcp?codemode=false"))
+        .header(header::HOST, "planner.crate.social")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-06-18")
+        .bearer_auth(access)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}).to_string());
+    assert_eq!(unknown_query.send().await.unwrap().status(), StatusCode::OK);
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
     assert_eq!(
         mcp(&first, access, list.clone())
@@ -339,6 +498,9 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
             );
         }
     }
+    // Age the idle expiry while keeping the sealed absolute deadline.
+    let shortened_idle = mcp_store::now_ms() + 60_000;
+    stored.expires = shortened_idle;
     stored.access_expires = 1;
     stored.upstream.token_set.expires_at = Some(atrium_api::types::string::Datetime::now());
     pds.0
@@ -372,9 +534,44 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
     let renewed = response_json(renew(&first, refresh, &resource).send().await.unwrap()).await;
     assert_eq!(renewed["scope"], scope);
     assert!(renewed["refresh_token"] != issued["refresh_token"]);
+    let (_, refreshed) = grant_store.load(family).await.unwrap().unwrap();
+    assert!(refreshed.expires > shortened_idle);
+    let encoded = serde_json::to_value(&refreshed).unwrap();
+    let absolute = encoded["absolute_expires"].as_u64().unwrap();
+    let mut capped: mcp_store::Record = serde_json::from_value(encoded.clone()).unwrap();
+    capped.renew_connector_lifetime(absolute - 1);
+    assert_eq!(capped.expires, absolute);
+    let mut legacy = encoded;
+    legacy.as_object_mut().unwrap().remove("absolute_expires");
+    let mut legacy: mcp_store::Record = serde_json::from_value(legacy).unwrap();
+    let prior_expiry = legacy.expires;
+    legacy.renew_connector_lifetime(prior_expiry - 1);
+    assert_eq!(legacy.expires, prior_expiry);
+
     drop(first_task);
 
-    let (second, second_task) = restart().await;
+    let (second, second_task) = restart(0).await;
+    if let Some(unused) = unused_registration.as_deref() {
+        let authorize = |client: &str| {
+            http.get(format!("{second}/oauth/authorize")).query(&[
+                ("response_type", "code"),
+                ("client_id", client),
+                ("redirect_uri", callback),
+                ("resource", &resource),
+                ("scope", scope),
+                ("state", "state"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", &nonce()),
+            ])
+        };
+        let response = authorize(unused).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.text().await.unwrap().contains("expired unused"));
+        assert_eq!(
+            authorize(client_id).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
     let prior_refresh = renewed["refresh_token"].as_str().unwrap();
     let wrong_client = http
         .post(format!("{second}/oauth/token"))
@@ -432,7 +629,7 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
     assert!(grant_store.load(family).await.unwrap().is_none());
     drop(second_task);
 
-    let (third, third_task) = restart().await;
+    let (third, third_task) = restart(0).await;
     assert_eq!(
         mcp(&third, access, list).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
@@ -445,13 +642,13 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
             .status(),
         StatusCode::BAD_REQUEST
     );
-    let issued_again = authorize_selected_grant(
+    let issued_again = authorize_to(
         &http,
         &third,
         &pds,
-        (client_id, false, Some(DID)),
+        (client_id, false, Some(DID), callback),
         (&resource, scope),
-        true,
+        dcr_redirects.is_none(),
     )
     .await;
     let old = issued_again["refresh_token"].as_str().unwrap();
@@ -540,7 +737,7 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
                 .await
                 .unwrap()
         );
-        let (fresh, fresh_task) = restart().await;
+        let (fresh, fresh_task) = restart(0).await;
         let landing = |base: &str| {
             http.get(format!("{base}/planner"))
                 .header(header::COOKIE, cookie)
@@ -567,7 +764,7 @@ async fn public_connector_renewal(client_id: &str, exercise_workspace: bool) {
             .unwrap();
         assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
         drop(fresh_task);
-        let (after, after_task) = restart().await;
+        let (after, after_task) = restart(0).await;
         assert_eq!(
             landing(&after).send().await.unwrap().status(),
             StatusCode::OK

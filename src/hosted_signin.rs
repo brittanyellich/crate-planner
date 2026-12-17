@@ -32,6 +32,8 @@ use crate::{
     mcp::Catalog,
 };
 
+mod agent_discovery;
+mod dcr;
 mod goal_page;
 mod mcp_store;
 pub(crate) mod pds;
@@ -197,6 +199,7 @@ struct Grant {
 #[derive(Default)]
 struct FlowStore {
     sign_in_starts: VecDeque<Instant>,
+    registrations: dcr::Limits,
     pending: HashMap<String, Pending>,
     approvals: HashMap<String, Approval>,
     codes: HashMap<[u8; 32], Code>,
@@ -265,12 +268,15 @@ impl Broker {
         if id == CLAUDE_PUBLIC_CLIENT {
             return self.supports_claude_published_identity();
         }
-        self.is_muse_client(id)
+        self.is_muse_client(id) || dcr::Registration::decode(self, id).is_some()
     }
 
     fn allows_redirect(&self, id: &str, redirect: &str) -> bool {
         if self.is_muse_client(id) {
             return redirect == MUSE_REDIRECT;
+        }
+        if let Some(registration) = dcr::Registration::decode(self, id) {
+            return registration.allows(redirect);
         }
         self.knows_client(id) && redirect == CLAUDE_REDIRECT
     }
@@ -439,6 +445,18 @@ async fn authorize(State(broker): State<Arc<Broker>>, RawQuery(raw): RawQuery) -
         || !opaque(&request.code_challenge)
     {
         return error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    match dcr::stale(&broker, &request.client_id).await {
+        None => {}
+        Some(dcr::Stale::Expired) => {
+            let mut response = json_response(json!({
+                "error": "invalid_client",
+                "error_description": "This client registration expired unused. Register again at /oauth/register.",
+            }));
+            *response.status_mut() = StatusCode::BAD_REQUEST;
+            return no_store(response);
+        }
+        Some(dcr::Stale::Unavailable) => return durable_unavailable(),
     }
     if broker.upstream.selects_account() && request.account.is_none() {
         return weekly::agent_account_page(&request, broker.scope);
@@ -670,6 +688,18 @@ async fn callback(
             )
         })
         .unwrap_or_default();
+    let client = &pending.request.client_id;
+    let redirect = &pending.request.redirect_uri;
+    let registered = dcr::Registration::decode(&broker, client).is_some();
+    let redirect_origin = dcr::redirect_origin(&broker, client, redirect);
+    let account = format!(
+        "{}{}",
+        dcr::consent_notice(&broker, client, redirect),
+        account
+    );
+    if registered && login.weekly_session.is_none() {
+        return deny_client(&broker, &pending.request);
+    }
     let mut store = broker.store.lock().await;
     store.prune();
     if store.approvals.len() >= LIMIT {
@@ -744,7 +774,29 @@ async fn callback(
                 .approvals
                 .get(binding)
                 .is_some_and(|approval| approval.login.weekly_session.is_some());
-        return weekly::consent_page(title, description, &account, &csrf, button, renewable);
+        let mut response = weekly::consent_page(
+            title,
+            description,
+            &account,
+            &csrf,
+            button,
+            renewable && !registered,
+        );
+        if let Some(origin) = redirect_origin {
+            let name = header::CONTENT_SECURITY_POLICY;
+            let policy = response.headers()[&name]
+                .to_str()
+                .expect("static policy")
+                .replace(
+                    "form-action 'self';",
+                    &format!("form-action 'self' {origin};"),
+                );
+            response.headers_mut().insert(
+                name,
+                header::HeaderValue::from_str(&policy).expect("canonical redirect origin"),
+            );
+        }
+        return response;
     }
     no_store((
         [(header::CONTENT_SECURITY_POLICY, "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")],
@@ -817,10 +869,11 @@ async fn consent(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: By
     }
     let code = nonce();
     target.query_pairs_mut().append_pair("code", &code);
+    let registered = dcr::Registration::decode(&broker, &approval.request.client_id).is_some();
     store.codes.insert(
         fingerprint(&code),
         Code {
-            renewable: choice.stay_connected.as_deref() == Some("yes")
+            renewable: (registered || choice.stay_connected.as_deref() == Some("yes"))
                 && broker.scope == rhythm_agent::SCOPE
                 && broker.upstream.mcp_store().is_some()
                 && approval.login.weekly_session.is_some(),
@@ -948,7 +1001,7 @@ async fn exchange(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: B
         .codes
         .remove(&key)
         .expect("code is present under lock");
-    if code.renewable {
+    if code.renewable || dcr::Registration::decode(&broker, &client).is_some() {
         drop(store);
         return create_mcp(&broker, client, code.login).await;
     }
@@ -1002,6 +1055,7 @@ async fn create_mcp(broker: &Broker, client: String, login: VerifiedLogin) -> Re
         broker.scope.into(),
         session,
     );
+    record.begin_connector_lifetime();
     let pair = record.rotate(&id, store);
     if !matches!(store.put(&id, None, &record).await, Ok(true)) {
         return durable_unavailable();
@@ -1055,6 +1109,11 @@ async fn refresh_mcp(
                 Err(_) => return durable_unavailable(),
             }
         }
+        let now = mcp_store::now_ms();
+        if record.expires <= now {
+            return invalid_grant();
+        }
+        record.renew_connector_lifetime(now);
         let pair = record.rotate(id, store);
         match store.put(id, Some(&version), &record).await {
             Ok(true) => return renewable_tokens(broker.scope, pair, record.access_seconds()),
@@ -1124,17 +1183,25 @@ fn bearer_challenge(broker: &Broker, invalid_token: bool) -> Response {
     } else {
         ""
     };
+    let metadata_url = agent_discovery::Discovery::new(broker).metadata_url();
     let challenge = format!(
-        "Bearer resource_metadata=\"{}{}\", scope=\"{}\"{error}",
-        broker.issuer, METADATA_PATH, broker.scope
+        "Bearer resource_metadata=\"{metadata_url}\", scope=\"{}\"{error}",
+        broker.scope
     );
-    no_store(
-        (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, challenge)],
-        )
-            .into_response(),
-    )
+    let mut body = json!({
+        "message": "Sign in through OAuth using the protected-resource metadata.",
+        "resource_metadata": metadata_url,
+    });
+    if invalid_token {
+        body["error"] = json!("invalid_token");
+    }
+    let mut response = json_response(body);
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        header::HeaderValue::from_str(&challenge).expect("validated issuer and scope"),
+    );
+    no_store(response)
 }
 
 fn log_mcp_denial(reason: &'static str) {
@@ -1254,21 +1321,30 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
         metadata["token_endpoint_auth_methods_supported"] = methods.clone();
         metadata["revocation_endpoint_auth_methods_supported"] = methods;
     }
-    let resource = json!({"resource":broker.resource.as_str(),"authorization_servers":[issuer],
-        "scopes_supported":[scope],"bearer_methods_supported":["header"]});
+    if dcr::enabled(&broker) {
+        metadata["registration_endpoint"] = json!(format!("{issuer}{}", dcr::PATH));
+    }
+    let discovery = agent_discovery::Discovery::new(&broker);
+    let resource = discovery.metadata(planner_scope(scope));
+    let root_resource = resource.clone();
+    let llms = discovery.llms();
     let at_metadata = broker.upstream.metadata();
     let mcp = if scope == private::SCOPE {
         private::router(&broker.resource, broker.goal_editing)
     } else if scope == rhythm_agent::SCOPE {
-        rhythm_agent::router(&broker.resource)
+        rhythm_agent::router(&broker.resource, discovery.instructions())
     } else if scope == weekly::SCOPE {
-        weekly::mcp_router(&broker.resource)
+        weekly::mcp_router(&broker.resource, discovery.instructions())
     } else {
         catalog_router(catalog, &broker.resource)
     };
     let mcp = mcp
         .route_layer(middleware::from_fn_with_state(broker.clone(), bearer))
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            agent_discovery::ROOT_METADATA,
+            get(move || async move { json_response(root_resource) }),
+        )
         .route(
             METADATA_PATH,
             get(move || async move { json_response(resource) }),
@@ -1288,9 +1364,15 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
                 .route("/oauth/consent", post(consent))
                 .route("/oauth/token", post(exchange))
                 .route("/oauth/revoke", post(revoke))
+                .route(dcr::PATH, post(dcr::register))
                 .layer(DefaultBodyLimit::max(4096))
                 .with_state(broker.clone()),
         );
+    let mcp = if planner_scope(scope) {
+        mcp.route("/llms.txt", get(move || async move { llms }))
+    } else {
+        mcp
+    };
     let mcp = if let Some(client_id) = broker.muse_client_id() {
         mcp.route(
             MUSE_METADATA,

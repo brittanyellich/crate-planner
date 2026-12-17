@@ -22,7 +22,9 @@ use crate::backup_job::storage;
 
 const HOST: &str = "http://planner-grants.internal/v1/grant/";
 const MAX_CIPHERTEXT: usize = 64 * 1024;
-const FAMILY_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const IDLE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+const ABSOLUTE_TTL_MS: u64 = 3 * IDLE_TTL_MS;
 
 pub(super) fn now_ms() -> u64 {
     SystemTime::now()
@@ -49,6 +51,8 @@ pub(super) struct Record {
     pub(super) resource: String,
     pub(super) scope: String,
     pub(super) expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    absolute_expires: Option<u64>,
     pub(super) access_expires: u64,
     access: [u8; 32],
     refresh: [u8; 32],
@@ -75,12 +79,23 @@ impl Record {
             client,
             resource,
             scope,
-            expires: now_ms() + FAMILY_TTL_MS,
+            expires: now_ms() + IDLE_TTL_MS,
+            absolute_expires: None,
             access_expires: 0,
             access: [0; 32],
             refresh: [0; 32],
             upstream,
             account_label: None,
+        }
+    }
+
+    pub(super) fn begin_connector_lifetime(&mut self) {
+        self.absolute_expires = Some(self.expires + ABSOLUTE_TTL_MS - IDLE_TTL_MS);
+    }
+
+    pub(super) fn renew_connector_lifetime(&mut self, now: u64) {
+        if let Some(absolute) = self.absolute_expires {
+            self.expires = (now + IDLE_TTL_MS).min(absolute);
         }
     }
 
@@ -166,6 +181,45 @@ impl GrantStore {
         format!("{unsigned}.{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
     }
 
+    pub(super) fn seal_registration(&self, aad: &[u8], plain: Vec<u8>) -> io::Result<Vec<u8>> {
+        storage::seal(&self.key, aad, plain)
+    }
+
+    pub(super) fn open_registration<'a>(
+        &self,
+        aad: &[u8],
+        bytes: &'a mut [u8],
+    ) -> io::Result<&'a [u8]> {
+        storage::unseal(&self.key, aad, bytes)
+    }
+
+    fn marker_url(&self, id: &str) -> io::Result<Url> {
+        self.url(id)?
+            .join(&format!("../dcr-client/{id}"))
+            .map_err(|_| unavailable())
+    }
+
+    pub(super) async fn registration_marker(&self, id: &str) -> io::Result<Option<u64>> {
+        let response = self
+            .client
+            .get(self.marker_url(id)?)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if response.status() != StatusCode::OK {
+            return Err(unavailable());
+        }
+        let mut bytes = response.bytes().await.map_err(|_| unavailable())?.to_vec();
+        let aad = format!("crate-planner:dcr-active:v1:{id}");
+        let plain = self.open_registration(aad.as_bytes(), &mut bytes)?;
+        serde_json::from_slice(plain)
+            .map(Some)
+            .map_err(|_| unavailable())
+    }
+
     pub(super) fn refresh_family<'a>(&self, token: &'a str) -> Option<&'a str> {
         let (unsigned, signature) = token.rsplit_once('.')?;
         let id = family_id(unsigned)?;
@@ -234,6 +288,23 @@ impl GrantStore {
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header("x-grant-expires", record.expires)
             .body(body);
+        let request = if let Some(absolute) = record.absolute_expires {
+            request.header("x-grant-absolute-expires", absolute)
+        } else {
+            request
+        };
+        // The Worker commits the active-registration marker with the grant.
+        // Otherwise a grant could succeed and its already-registered client expire.
+        let request = if let Some(marker) = super::dcr::marker_id(&record.client) {
+            let aad = format!("crate-planner:dcr-active:v1:{marker}");
+            let plain = serde_json::to_vec(&record.expires).map_err(|_| unavailable())?;
+            let sealed = self.seal_registration(aad.as_bytes(), plain)?;
+            request
+                .header("x-dcr-marker-id", marker)
+                .header("x-dcr-marker", URL_SAFE_NO_PAD.encode(sealed))
+        } else {
+            request
+        };
         let request = match version {
             Some(version) => request.header(header::IF_MATCH, version),
             None => request.header(header::IF_NONE_MATCH, "*"),
