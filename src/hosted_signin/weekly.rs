@@ -522,10 +522,21 @@ fn page(status: StatusCode, content: String) -> Response {
 }
 
 fn titled_page(status: StatusCode, title: &str, content: String) -> Response {
+    let preview = if title == "Planner" {
+        r#"<meta name="description" content="Plan your week, review goals and manage daily tasks with your agent.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Crate Planner">
+<meta property="og:description" content="Plan your week, review goals and manage daily tasks with your agent.">
+<meta property="og:image" content="https://planner.crate.social/weekly/assets/icon-maskable-512.png">
+<meta property="og:image:alt" content="Crate Planner icon">
+<meta name="twitter:card" content="summary">"#
+    } else {
+        ""
+    };
     no_store((status, [
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#4B4FD1"><title>{title}</title><link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
+    ], Html(format!(r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="theme-color" content="#4B4FD1"><title>{title}</title>{preview}<link rel="stylesheet" href="/weekly/assets/weekly.css"><link rel="manifest" href="/weekly/manifest.webmanifest"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><script src="/weekly/assets/weekly.js" defer></script></head><body>{content}</body></html>"##))).into_response())
 }
 
 fn form_page(status: StatusCode, content: String) -> Response {
