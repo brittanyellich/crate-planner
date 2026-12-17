@@ -638,7 +638,13 @@ pub(super) fn signed_out(
       <li><a href="https://learn.chatgpt.com/docs/dots">ChatGPT dots</a><span class="muted">Connection under investigation</span></li>
     </ul>
   </section>
-  <footer class="landing-footer"><p>This app uses AT Protocol for your data. <a href="https://crate.social/">Learn what AT Protocol is and why it’s useful for your agent.</a></p></footer>
+  <footer class="landing-footer"><p>This app uses AT Protocol for your data. <a href="https://crate.social/">Learn what AT Protocol is and why it’s useful for your agent.</a></p>
+    <nav aria-label="Footer" class="app-links"><a href="https://brittanyellich.com/">Brittany Ellich</a>
+<a href="https://agentapps.at/">Agent Apps</a>
+<a href="https://atproto.com/">AT Protocol</a>
+<a href="https://github.com/brittanyellich/crate-planner">Source code</a>
+<a href="https://agentapps.at/apps/crate-planner.md">For agents</a></nav>
+  </footer>
 </main>"#
         ),
     ));
