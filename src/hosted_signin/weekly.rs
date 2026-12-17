@@ -611,7 +611,7 @@ pub(super) fn signed_out(
         "Planner",
         format!(
             r#"
-<header><div class="bar landing-bar"><a class="brand" href="/">{LOGO}Planner</a><a href="https://crate.social/">Explore apps on crate.social</a></div></header>
+<header><div class="bar landing-bar"><a class="brand" href="/">{LOGO}Planner</a><a href="https://agentapps.at/apps/">Explore agent apps</a></div></header>
 <main class="landing">
   <section class="landing-hero" aria-labelledby="landing-title">
     <div class="landing-intro">
