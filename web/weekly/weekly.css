@@ -89,3 +89,5 @@ dialog form{margin-top:16px}
 .saved .empty{display:grid;justify-items:center;align-content:center;min-height:12rem;text-align:center}
 .saved .empty img{width:70px;height:auto}
 @media(max-width:760px){.hero>div:last-child,.hero .week{width:100%}.hero .week{box-sizing:border-box}}
+
+.landing-footer .app-links{display:flex;flex-wrap:wrap;gap:0.65rem 1.1rem;font-size:0.875rem;line-height:1.6;justify-content:flex-start;margin-top:1rem}
