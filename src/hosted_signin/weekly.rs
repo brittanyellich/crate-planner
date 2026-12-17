@@ -951,6 +951,7 @@ async fn start_browser_flow(
     };
     start_authorization(
         broker,
+        headers,
         Authorize {
             response_type: String::new(),
             client_id: goal_page::BROWSER_CLIENT.into(),
