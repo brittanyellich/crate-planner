@@ -55,6 +55,7 @@ const CODE_TTL: Duration = Duration::from_secs(60);
 const TOKEN_TTL: Duration = Duration::from_secs(300);
 const LIMIT: usize = 64;
 const STARTS_PER_WINDOW: usize = 8;
+const MAX_START_BUCKETS: usize = 512;
 const START_WINDOW: Duration = Duration::from_secs(60);
 
 type LoginResult<T> = Pin<Box<dyn Future<Output = Result<T, ()>> + Send>>;
@@ -198,7 +199,7 @@ struct Grant {
 
 #[derive(Default)]
 struct FlowStore {
-    sign_in_starts: VecDeque<Instant>,
+    sign_in_starts: HashMap<Option<std::net::IpAddr>, VecDeque<Instant>>,
     registrations: dcr::Limits,
     pending: HashMap<String, Pending>,
     approvals: HashMap<String, Approval>,
@@ -215,18 +216,28 @@ impl FlowStore {
         self.grants.retain(|_, record| record.expires > now);
     }
 
-    fn admit_start(&mut self, now: Instant) -> bool {
-        while self
-            .sign_in_starts
-            .front()
-            .is_some_and(|time| now.duration_since(*time) >= START_WINDOW)
-        {
-            self.sign_in_starts.pop_front();
-        }
-        if self.pending.len() >= LIMIT || self.sign_in_starts.len() >= STARTS_PER_WINDOW {
+    fn admit_start(&mut self, ip: Option<std::net::IpAddr>, now: Instant) -> bool {
+        if self.pending.len() >= LIMIT {
             return false;
         }
-        self.sign_in_starts.push_back(now);
+        self.sign_in_starts.retain(|_, starts| {
+            while starts
+                .front()
+                .is_some_and(|time| now.duration_since(*time) >= START_WINDOW)
+            {
+                starts.pop_front();
+            }
+            !starts.is_empty()
+        });
+        if self.sign_in_starts.len() >= MAX_START_BUCKETS && !self.sign_in_starts.contains_key(&ip)
+        {
+            return false;
+        }
+        let starts = self.sign_in_starts.entry(ip).or_default();
+        if starts.len() >= STARTS_PER_WINDOW {
+            return false;
+        }
+        starts.push_back(now);
         true
     }
 }
@@ -425,7 +436,23 @@ impl Broker {
     }
 }
 
-async fn authorize(State(broker): State<Arc<Broker>>, RawQuery(raw): RawQuery) -> Response {
+// The container is reached through the Worker, which forwards Cloudflare's edge address.
+fn edge_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
+    let mut values = headers.get_all("cf-connecting-ip").iter();
+    let ip = values
+        .next()?
+        .to_str()
+        .ok()?
+        .parse::<std::net::IpAddr>()
+        .ok()?;
+    values.next().is_none().then(|| ip.to_canonical())
+}
+
+async fn authorize(
+    State(broker): State<Arc<Broker>>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
     let Some(request) = raw
         .filter(|q| q.len() <= 4096)
         .and_then(|q| serde_html_form::from_str::<Authorize>(&q).ok())
@@ -461,7 +488,7 @@ async fn authorize(State(broker): State<Arc<Broker>>, RawQuery(raw): RawQuery) -
     if broker.upstream.selects_account() && request.account.is_none() {
         return weekly::agent_account_page(&request, broker.scope);
     }
-    start_authorization(&broker, request).await
+    start_authorization(&broker, &headers, request).await
 }
 
 fn planner_scope(scope: &str) -> bool {
@@ -472,14 +499,14 @@ fn is_setup(scope: &str, target: Option<&str>) -> bool {
     planner_scope(scope) && target == Some(weekly::SETUP_TARGET)
 }
 
-async fn start_authorization(broker: &Broker, request: Authorize) -> Response {
+async fn start_authorization(broker: &Broker, headers: &HeaderMap, request: Authorize) -> Response {
     let Ok(_permit) = broker.starts.try_acquire() else {
         return sign_in_busy();
     };
     {
         let mut store = broker.store.lock().await;
         store.prune();
-        if !store.admit_start(Instant::now()) {
+        if !store.admit_start(edge_ip(headers), Instant::now()) {
             return sign_in_busy();
         }
     }
@@ -660,7 +687,7 @@ async fn callback(
             let mut request = pending.request;
             request.browser_goal = Some(weekly::SETUP_TARGET.into());
             request.account = broker.upstream.selects_account().then_some(login.did);
-            return start_authorization(&broker, request).await;
+            return start_authorization(&broker, &headers, request).await;
         }
         if pending.request.browser_goal.is_none() {
             return deny_client(&broker, &pending.request);
@@ -692,11 +719,22 @@ async fn callback(
     let redirect = &pending.request.redirect_uri;
     let registered = dcr::Registration::decode(&broker, client).is_some();
     let redirect_origin = dcr::redirect_origin(&broker, client, redirect);
-    let account = format!(
-        "{}{}",
-        dcr::consent_notice(&broker, client, redirect),
-        account
-    );
+    let notice = if registered {
+        dcr::consent_notice(&broker, client, redirect)
+    } else if pending.request.browser_goal.is_none() {
+        // Use the redirect stored in the validated authorization, not callback input.
+        let target = broker.client_redirect(&pending.request);
+        let host = target
+            .host_str()
+            .expect("configured client redirect has a host");
+        format!(
+            "<p>After you choose, you return to <strong class=\"redirect-host\">{}</strong>.</p>",
+            goal_page::escape(host)
+        )
+    } else {
+        String::new()
+    };
+    let account = format!("{notice}{account}");
     if registered && login.weekly_session.is_none() {
         return deny_client(&broker, &pending.request);
     }

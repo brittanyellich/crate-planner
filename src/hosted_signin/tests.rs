@@ -518,6 +518,13 @@ async fn authorize_to(
     }
     let html = answer.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{html}");
+    let host = Url::parse(redirect).unwrap();
+    let host = host.host_str().unwrap();
+    assert!(
+        html.contains(&format!("class=\"redirect-host\">{host}")),
+        "{html}"
+    );
+
     if let Some(account) = account {
         assert!(!html.contains("AT Protocol account:"));
         if account.starts_with("did:") {
@@ -808,14 +815,41 @@ async fn atproto_login_issues_only_catalog_access_and_revokes_per_client() {
 }
 
 #[test]
+fn edge_address_uses_only_a_single_valid_cloudflare_ip() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", "192.0.2.1".parse().unwrap());
+    assert_eq!(edge_ip(&headers), None);
+    headers.insert("cf-connecting-ip", "192.0.2.1, 192.0.2.2".parse().unwrap());
+    assert_eq!(edge_ip(&headers), None);
+    headers.insert("cf-connecting-ip", "::ffff:192.0.2.1".parse().unwrap());
+    assert_eq!(edge_ip(&headers), Some("192.0.2.1".parse().unwrap()));
+    headers.append("cf-connecting-ip", "192.0.2.2".parse().unwrap());
+    assert_eq!(edge_ip(&headers), None);
+}
+
+#[test]
 fn start_budget_recovers_after_window_and_expired_pending_entries() {
     let now = Instant::now();
     let mut store = FlowStore::default();
     for _ in 0..STARTS_PER_WINDOW {
-        assert!(store.admit_start(now));
+        assert!(store.admit_start(None, now));
     }
-    assert!(!store.admit_start(now + START_WINDOW - Duration::from_secs(1)));
-    assert!(store.admit_start(now + START_WINDOW));
+    assert!(!store.admit_start(None, now + START_WINDOW - Duration::from_secs(1)));
+    assert!(store.admit_start(None, now + START_WINDOW));
+    assert_eq!(store.sign_in_starts.len(), 1);
+    let first = Some("192.0.2.1".parse().unwrap());
+    for _ in 0..STARTS_PER_WINDOW {
+        assert!(store.admit_start(first, now + START_WINDOW));
+    }
+    assert!(!store.admit_start(first, now + START_WINDOW));
+    assert!(store.admit_start(Some("192.0.2.2".parse().unwrap()), now + START_WINDOW));
+    let mut store = FlowStore::default();
+    for i in 0..MAX_START_BUCKETS {
+        let ip = std::net::Ipv6Addr::from(i as u128);
+        assert!(store.admit_start(Some(ip.into()), now));
+    }
+    assert!(!store.admit_start(None, now));
+    assert!(store.admit_start(None, now + START_WINDOW));
     assert_eq!(store.sign_in_starts.len(), 1);
 
     let mut store = FlowStore::default();
@@ -843,11 +877,11 @@ fn start_budget_recovers_after_window_and_expired_pending_entries() {
             },
         );
     }
-    assert!(!store.admit_start(now));
+    assert!(!store.admit_start(None, now));
     assert!(store.sign_in_starts.is_empty());
     store.prune();
     assert!(store.pending.is_empty());
-    assert!(store.admit_start(now));
+    assert!(store.admit_start(None, now));
 }
 
 #[test]

@@ -266,6 +266,7 @@ async fn sign_in(State(broker): State<Arc<Broker>>, headers: HeaderMap, body: By
     }
     start_authorization(
         &broker,
+        &headers,
         Authorize {
             response_type: String::new(),
             client_id: goal_page::BROWSER_CLIENT.into(),

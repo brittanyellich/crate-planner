@@ -208,6 +208,7 @@ async fn sign_in(
     }
     start_authorization(
         &broker,
+        &headers,
         Authorize {
             response_type: String::new(),
             client_id: BROWSER_CLIENT.into(),
