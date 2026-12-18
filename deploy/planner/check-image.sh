@@ -47,6 +47,18 @@ curl -fsS "$origin/.well-known/oauth-protected-resource/mcp" |
 curl -fsS "$origin/.well-known/oauth-protected-resource" > "$stage/prm-root.json"
 curl -fsS "$origin/.well-known/oauth-protected-resource/mcp" > "$stage/prm-path.json"
 cmp "$stage/prm-root.json" "$stage/prm-path.json"
+cat > "$stage/security-expected.txt" <<'EOF'
+Contact: https://github.com/brittanyellich/crate-planner/security/advisories/new
+Expires: 2027-12-18T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://planner.crate.social/.well-known/security.txt
+EOF
+for path in /.well-known/security.txt /security.txt; do
+    status=$(curl -fsS -D "$stage/security-headers.txt" -o "$stage/security-response.txt" -w '%{http_code}' "$origin$path")
+    test "$status" = 200
+    tr -d '\r' < "$stage/security-headers.txt" | grep -iFx 'content-type: text/plain; charset=utf-8' >/dev/null
+    cmp "$stage/security-expected.txt" "$stage/security-response.txt"
+done
 curl -fsS "$origin/llms.txt" | grep -F 'https://planner.crate.social/mcp' >/dev/null
 curl -fsSL "$origin/" | grep -F 'For agents' >/dev/null
 for icon in logo.svg icon-192.png icon-512.png; do

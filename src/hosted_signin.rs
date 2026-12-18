@@ -1299,6 +1299,15 @@ async fn bearer(State(broker): State<Arc<Broker>>, mut request: Request, next: N
     no_store(next.run(request).await)
 }
 
+async fn security_txt() -> &'static str {
+    concat!(
+        "Contact: https://github.com/brittanyellich/crate-planner/security/advisories/new\n",
+        "Expires: 2027-12-18T00:00:00.000Z\n",
+        "Preferred-Languages: en\n",
+        "Canonical: https://planner.crate.social/.well-known/security.txt\n",
+    )
+}
+
 fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
     let issuer = &broker.issuer;
     let scope = broker.scope;
@@ -1370,6 +1379,8 @@ fn router(catalog: Catalog, broker: Arc<Broker>) -> Router {
         );
     let mcp = if planner_scope(scope) {
         mcp.route("/llms.txt", get(move || async move { llms }))
+            .route("/.well-known/security.txt", get(security_txt))
+            .route("/security.txt", get(security_txt))
     } else {
         mcp
     };
