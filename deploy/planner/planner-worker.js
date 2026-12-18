@@ -10,6 +10,7 @@ const publicPaths = new Set([
   "/", "/weekly", "/weekly/sign-in", "/weekly/sign-out", "/weekly/setup",
   "/weekly/manifest.webmanifest", "/mcp", "/healthz",
   "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/og-image.png",
+  "/.well-known/security.txt", "/security.txt",
   "/llms.txt", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
   "/.well-known/muse-client.json",
   "/oauth/atproto/client-metadata.json", "/oauth/atproto/weekly-setup-metadata.json", "/oauth/atproto/weekly-browser-metadata.json",
